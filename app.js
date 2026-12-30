@@ -260,17 +260,21 @@ async function fetchHogarId() {
 }
 
 function normalizeRecord(storeName, row) {
-  if (storeName === "inversiones") {
-    return {
-      id: row.id || newUuid(),
-      hogar_id: row.hogar_id || session?.hogar_id || null,
-      activo: row.activo,
-      titular: row.titular,
-      moneda: row.moneda || "ARS",
-      invertido: Number(row.invertido || 0),
-      valor_actual: Number(row.valor_actual ?? row.valorActual ?? 0)
-    };
-  }
+ if (storeName === "inversiones") {
+  return {
+    id: row.id || newUuid(),
+    hogar_id: row.hogar_id || session?.hogar_id || null,
+    activo: row.activo,
+    titular: row.titular,
+    moneda: row.moneda || "ARS",
+    invertido: Number(row.invertido || 0),
+    valor_actual: Number(row.valor_actual ?? row.valorActual ?? 0),
+    fecha_compra: row.fecha_compra || new Date().toISOString().slice(0, 10),
+    tipo_inversion: row.tipo_inversion || "Acciones Cedear",
+    tasa_cerrada: row.tasa_cerrada != null && row.tasa_cerrada !== "" ? Number(row.tasa_cerrada) : null
+  };
+}
+
   return {
     id: row.id || newUuid(),
     hogar_id: row.hogar_id || session?.hogar_id || null,
@@ -548,21 +552,62 @@ document.getElementById("invCapitalUsd").textContent = fmt(capitalUsd, "USD");
     });
   });
 
-  const listEl = document.getElementById("invList");
-listEl.innerHTML = filtered.length
-  ? filtered.map((x) => `
-      <div class="item">
-        <div>
-          <strong>${escapeHtml(x.activo)}</strong>
-          <div class="item-meta">Titular: ${escapeHtml(x.titular)} · ${escapeHtml(x.moneda)} · Cant: ${Number(x.valor_actual)}</div>
-        </div>
-        <div class="item-right">
-          <button type="button" class="del-btn" data-store="inversiones" data-id="${escapeHtml(x.id)}">Eliminar</button>
-        </div>
-      </div>
-    `).join("")
-  : `<p class="empty">No hay inversiones para mostrar.</p>`;
+ const capitalPorTitular = {};
+list.forEach((x) => {
+  capitalPorTitular[x.titular] = (capitalPorTitular[x.titular] || 0) + Number(x.invertido || 0);
+});
+
+const listEl = document.getElementById("invList");
+if (filtered.length) {
+  const rowsHtml = filtered.map((x) => {
+    const m = calcMetricas(x, capitalPorTitular);
+    const cls = m.ganancia >= 0 ? "pos" : "neg";
+    return "<tr>"
+      + "<td>" + escapeHtml(x.titular) + "</td>"
+      + "<td><strong>" + escapeHtml(x.activo) + "</strong></td>"
+      + "<td>" + escapeHtml(x.fecha_compra || "") + "</td>"
+      + "<td>" + fmt(m.compra, x.moneda) + "</td>"
+      + "<td>" + fmt(m.actual, x.moneda) + "</td>"
+      + "<td class=\"" + cls + "\">" + (m.ganancia >= 0 ? "+" : "") + fmt(m.ganancia, x.moneda) + "</td>"
+      + "<td>" + m.tna.toFixed(2) + "% (" + m.dias + "d)</td>"
+      + "<td>" + m.porcCap.toFixed(2) + "%</td>"
+      + "<td>" + m.tnaSobreCap.toFixed(2) + "%</td>"
+      + "<td>" + escapeHtml(x.tipo_inversion || "") + "</td>"
+      + "<td><button type=\"button\" class=\"del-btn\" data-store=\"inversiones\" data-id=\"" + escapeHtml(x.id) + "\">Eliminar</button></td>"
+      + "</tr>";
+  }).join("");
+
+  listEl.innerHTML = "<table style=\"width:100%;border-collapse:collapse;font-size:0.76rem;white-space:nowrap;\">"
+    + "<thead><tr>"
+    + "<th style=\"text-align:left;padding:6px;\">Titular</th>"
+    + "<th style=\"text-align:left;padding:6px;\">Título</th>"
+    + "<th style=\"text-align:left;padding:6px;\">Fecha compra</th>"
+    + "<th style=\"text-align:right;padding:6px;\">Valor compra</th>"
+    + "<th style=\"text-align:right;padding:6px;\">Valor actual</th>"
+    + "<th style=\"text-align:right;padding:6px;\">Ganancia</th>"
+    + "<th style=\"text-align:right;padding:6px;\">TNA</th>"
+    + "<th style=\"text-align:right;padding:6px;\">% cap. titular</th>"
+    + "<th style=\"text-align:right;padding:6px;\">TNA s/ cap.</th>"
+    + "<th style=\"text-align:left;padding:6px;\">Tipo</th>"
+    + "<th></th>"
+    + "</tr></thead><tbody>" + rowsHtml + "</tbody></table>";
+} else {
+  listEl.innerHTML = "<p class=\"empty\">No hay inversiones para mostrar.</p>";
 }
+
+const avgByOwner = {};
+list.forEach((x) => {
+  const m = calcMetricas(x, capitalPorTitular);
+  avgByOwner[x.titular] = (avgByOwner[x.titular] || 0) + m.tnaSobreCap;
+});
+const avgEl = document.getElementById("ownerAvgTna");
+const avgEntries = Object.entries(avgByOwner).sort((a, b) => b[1] - a[1]);
+avgEl.innerHTML = avgEntries.length
+  ? avgEntries.map(([titular, tasa]) => (
+      "<div class=\"item\"><strong>" + escapeHtml(titular) + "</strong>"
+      + "<span class=\"" + (tasa >= 0 ? "pos" : "neg") + "\"><strong>" + tasa.toFixed(2) + "% TNA</strong></span></div>"
+    )).join("")
+  : "<p class=\"empty\">Sin inversiones cargadas.</p>";
 
 function currentMonthPrefix() {
   return new Date().toISOString().slice(0, 7);
@@ -622,13 +667,17 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
 
 document.getElementById("invForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  await createRecord("inversiones", {
-    activo: document.getElementById("invActivo").value.trim(),
-    titular: document.getElementById("invTitular").value.trim(),
-    moneda: document.getElementById("invMoneda").value,
-    invertido: Number(document.getElementById("invInvertido").value),
-    valor_actual: Number(document.getElementById("invCantidad").value)
-  });
+const tasaRaw = document.getElementById("invTasaCerrada").value;
+await createRecord("inversiones", {
+  activo: document.getElementById("invActivo").value.trim(),
+  titular: document.getElementById("invTitular").value.trim(),
+  moneda: document.getElementById("invMoneda").value,
+  invertido: Number(document.getElementById("invInvertido").value),
+  valor_actual: Number(document.getElementById("invCantidad").value),
+  fecha_compra: document.getElementById("invFecha").value,
+  tipo_inversion: document.getElementById("invTipo").value,
+  tasa_cerrada: tasaRaw !== "" ? Number(tasaRaw) : null
+});
   e.target.reset();
 });
 
@@ -717,5 +766,32 @@ window.addEventListener("online", () => {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 })();
+function calcDias(fechaStr) {
+  if (!fechaStr) return 1;
+  const d0 = new Date(fechaStr + "T00:00:00");
+  const hoy = new Date();
+  const d1 = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+  const diff = Math.floor((d1 - d0) / 86400000);
+  return diff > 0 ? diff : 1;
+}
+
+function isRentaFija(tipo) {
+  return String(tipo || "").toLowerCase().includes("bono");
+}
+
+function calcMetricas(row, capitalPorTitular) {
+  const compra = Number(row.invertido || 0);
+  const actual = getLiveValue(row);
+  const ganancia = actual - compra;
+  const dias = calcDias(row.fecha_compra);
+  const rf = isRentaFija(row.tipo_inversion);
+  const tna = rf && row.tasa_cerrada != null
+    ? Number(row.tasa_cerrada)
+    : (compra > 0 ? ((ganancia / compra) / dias) * 365 * 100 : 0);
+  const capTitular = capitalPorTitular[row.titular] || 0;
+  const porcCap = capTitular > 0 ? (compra / capTitular) * 100 : 0;
+  const tnaSobreCap = tna * (porcCap / 100);
+  return { compra, actual, ganancia, dias, tna, porcCap, tnaSobreCap };
+}
 
 
