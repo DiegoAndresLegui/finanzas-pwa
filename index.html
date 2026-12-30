@@ -192,6 +192,17 @@
     <div class="card">
       <h2>Nueva inversión</h2>
       <form id="invForm">
+        <div class="grid-2">
+  <input id="invFecha" type="date" required />
+  <select id="invTipo">
+    <option value="Acciones Cedear">Acciones Cedear</option>
+    <option value="Acciones">Acciones</option>
+    <option value="Bonos">Bonos</option>
+    <option value="Fondo de inversion">Fondo de inversion</option>
+  </select>
+</div>
+<input id="invTasaCerrada" type="number" step="0.01" placeholder="TNA cerrada % (solo renta fija, opcional)" />
+
         <input id="invActivo" placeholder="Activo (ej. CEDEAR SPY, Plazo Fijo, BTC)" required />
         <input id="invTitular" placeholder="Titular (ej. Juan, Ana, Fondo común)" required />
         <select id="invMoneda">
