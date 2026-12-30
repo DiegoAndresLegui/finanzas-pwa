@@ -16,17 +16,19 @@ let dolarRate = 0;
 
 async function fetchDolar() {
   const tipo = document.getElementById("dolarTipo")?.value || "mep";
+  const casa = tipo === "mep" ? "bolsa" : tipo;
   const infoEl = document.getElementById("dolarInfo");
   try {
-    const res = await fetch(`https://dolarapi.com{tipo}`);
+    const res = await fetch(`https://dolarapi.com{casa}`);
     const data = await res.json();
-    dolarRate = Number(data.venta || 0);
+    dolarRate = Number(data.venta ?? 0);
     if (infoEl) infoEl.textContent = `Dólar ${tipo.toUpperCase()}: ${fmt(dolarRate, "ARS")}`;
   } catch {
     if (infoEl) infoEl.textContent = "Dólar: sin conexión";
   }
   renderInversiones();
 }
+
 const titles = {
   inversiones: "Inversiones",
   gastos: "Gastos",
