@@ -17,23 +17,23 @@ let marketPrices = {};
 
 async function fetchMarketPrices() {
   const base = "https://data912.com";
-  const paths = [
-    "/live/arg_cedears",
-    "/live/arg_stocks",
-    "/live/arg_bonds",
-    "/live/arg_notes",
-    "/live/arg_corp"
+  const feeds = [
+    { path: "/live/arg_cedears", factor: 1 },
+    { path: "/live/arg_stocks", factor: 1 },
+    { path: "/live/arg_bonds", factor: 0.01 },
+    { path: "/live/arg_notes", factor: 0.01 },
+    { path: "/live/arg_corp", factor: 0.01 }
   ];
   const next = {};
   await Promise.allSettled(
-    paths.map(async (p) => {
-      const res = await fetch(base + p);
+    feeds.map(async (f) => {
+      const res = await fetch(base + f.path);
       const rows = await res.json();
       if (!Array.isArray(rows)) return;
       rows.forEach((r) => {
         const key = String(r.symbol || r.ticker || "").trim().toUpperCase();
         const px = Number(r.c ?? r.px_bid ?? r.px_ask ?? r.price ?? 0);
-        if (key && px > 0) next[key] = px;
+        if (key && px > 0) next[key] = px * f.factor;
       });
     })
   );
@@ -47,6 +47,7 @@ function getLiveValue(row) {
   const px = marketPrices[ticker] || 0;
   return qty * px;
 }
+
 
 
 async function fetchDolar() {
