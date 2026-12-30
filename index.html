@@ -224,19 +224,16 @@
     </div>
   </section>
 
-  <section id="view-gastos" class="view">
-    <div class="card">
-      <div class="grid-2">
-        <div>
-          <div class="stat-label">Gastos este mes</div>
-          <div class="stat-value neg" id="gastoMes">$0</div>
-        </div>
-        <div>
-          <div class="stat-label">Gastos acumulados</div>
-          <div class="stat-value" id="gastoTotal">$0</div>
-        </div>
-      </div>
-    </div>
+<div class="card">
+  <h2>Cartera</h2>
+  <div class="chip-row" id="ownerFilters"></div>
+  <div id="invList" style="overflow-x:auto;"></div>
+</div>
+
+<div class="card">
+  <h2>Tasa promedio por titular</h2>
+  <div id="ownerAvgTna"><p class="empty">Sin inversiones cargadas.</p></div>
+</div>
 
     <div class="card">
       <h2>Registrar gasto</h2>
