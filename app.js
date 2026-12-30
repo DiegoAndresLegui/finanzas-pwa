@@ -629,7 +629,7 @@ document.getElementById("importFile").addEventListener("change", async (e) => {
 });
 
 window.addEventListener("online", () => {
-  if (session) syncNow("Conexión recuperada, sincronizando...");
+  if (session) syncNow("Conexion recuperada, sincronizando...");
 });
 
 (async function init() {
