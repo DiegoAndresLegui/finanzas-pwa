@@ -1,9 +1,16 @@
+const SUPABASE_URL = "https://supabase.co";
+const PUBLISHABLE_KEY = "sb_publishable_TU_CLAVE";
+
 const DB_NAME = "finanzas_pwa_db";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORES = ["inversiones", "gastos", "ingresos"];
+const OUTBOX_STORE = "outbox";
+const SESSION_KEY = "finanzas_supabase_session";
 
 let db;
+let session = null;
 let selectedOwner = "Todos";
+let isSyncing = false;
 const state = { inversiones: [], gastos: [], ingresos: [] };
 
 const titles = {
@@ -28,23 +35,41 @@ function escapeHtml(text) {
     .replaceAll('"', "&quot;");
 }
 
+function newUuid() {
+  if (crypto?.randomUUID) return crypto.randomUUID();
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 function openDB() {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (e) => {
       const database = e.target.result;
       STORES.forEach((name) => {
-        if (!database.objectStoreNames.contains(name)) {
-          database.createObjectStore(name, { keyPath: "id", autoIncrement: true });
+        if (database.objectStoreNames.contains(name)) {
+          const store = e.target.transaction.objectStore(name);
+          if (store.keyPath !== "id") {
+            database.deleteObjectStore(name);
+            database.createObjectStore(name, { keyPath: "id" });
+          }
+        } else {
+          database.createObjectStore(name, { keyPath: "id" });
         }
       });
+      if (!database.objectStoreNames.contains(OUTBOX_STORE)) {
+        database.createObjectStore(OUTBOX_STORE, { keyPath: "qid", autoIncrement: true });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
-function getAll(storeName) {
+function idbGetAll(storeName) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, "readonly");
     const req = tx.objectStore(storeName).getAll();
@@ -53,29 +78,345 @@ function getAll(storeName) {
   });
 }
 
-function addItem(storeName, item) {
+function idbPut(storeName, item) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, "readwrite");
-    const req = tx.objectStore(storeName).add(item);
+    const req = tx.objectStore(storeName).put(item);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
 }
 
-function deleteItem(storeName, id) {
+function idbDelete(storeName, key) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, "readwrite");
-    const req = tx.objectStore(storeName).delete(id);
+    const req = tx.objectStore(storeName).delete(key);
     req.onsuccess = () => resolve();
     req.onerror = () => reject(req.error);
   });
 }
 
-async function reloadAll() {
+function idbReplaceAll(storeName, items) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, "readwrite");
+    const store = tx.objectStore(storeName);
+    store.clear();
+    items.forEach((item) => store.put(item));
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function loadSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveSession(next) {
+  session = next;
+  if (next) {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+  } else {
+    localStorage.removeItem(SESSION_KEY);
+  }
+}
+
+function authHeaders(extra = {}) {
+  const headers = {
+    apikey: PUBLISHABLE_KEY,
+    ...extra
+  };
+  if (session?.access_token) {
+    headers.Authorization = `Bearer ${session.access_token}`;
+  }
+  return headers;
+}
+
+async function signIn(email, password) {
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+    method: "POST",
+    headers: {
+      apikey: PUBLISHABLE_KEY,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ email, password })
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error_description || data.msg || "No se pudo iniciar sesión");
+  }
+  const nextSession = {
+    access_token: data.access_token,
+    refresh_token: data.refresh_token,
+    expires_at: Math.floor(Date.now() / 1000) + Number(data.expires_in || 3600),
+    user_id: data.user?.id || null,
+    email: data.user?.email || email,
+    hogar_id: null
+  };
+  saveSession(nextSession);
+  nextSession.hogar_id = await fetchHogarId();
+  saveSession(nextSession);
+}
+
+async function refreshSessionIfNeeded() {
+  if (!session?.refresh_token) return false;
+  const now = Math.floor(Date.now() / 1000);
+  if (session.expires_at && session.expires_at - now > 90) return true;
+
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+    method: "POST",
+    headers: {
+      apikey: PUBLISHABLE_KEY,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({ refresh_token: session.refresh_token })
+  });
+  if (!res.ok) {
+    saveSession(null);
+    return false;
+  }
+  const data = await res.json();
+  saveSession({
+    ...session,
+    access_token: data.access_token,
+    refresh_token: data.refresh_token || session.refresh_token,
+    expires_at: Math.floor(Date.now() / 1000) + Number(data.expires_in || 3600),
+    user_id: data.user?.id || session.user_id,
+    email: data.user?.email || session.email
+  });
+  return true;
+}
+
+async function fetchHogarId() {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/miembros_hogar?select=hogar_id&limit=1`, {
+    headers: authHeaders()
+  });
+  if (!res.ok) {
+    throw new Error(`Error ${res.status} al leer miembros_hogar`);
+  }
+  const rows = await res.json();
+  if (!rows.length) {
+    throw new Error("Este usuario no tiene hogar_id asignado en miembros_hogar");
+  }
+  return rows[0].hogar_id;
+}
+
+function normalizeRecord(storeName, row) {
+  if (storeName === "inversiones") {
+    return {
+      id: row.id || newUuid(),
+      hogar_id: row.hogar_id || session?.hogar_id || null,
+      activo: row.activo,
+      titular: row.titular,
+      moneda: row.moneda || "ARS",
+      invertido: Number(row.invertido || 0),
+      valor_actual: Number(row.valor_actual ?? row.valorActual ?? 0)
+    };
+  }
+  return {
+    id: row.id || newUuid(),
+    hogar_id: row.hogar_id || session?.hogar_id || null,
+    descripcion: row.descripcion,
+    categoria: row.categoria,
+    monto: Number(row.monto || 0),
+    fecha: row.fecha
+  };
+}
+
+async function enqueueOp(op) {
+  await idbPut(OUTBOX_STORE, {
+    ...op,
+    created_at: new Date().toISOString()
+  });
+}
+
+async function flushOutbox() {
+  if (!session || !navigator.onLine) return;
+  const ok = await refreshSessionIfNeeded();
+  if (!ok) return;
+  if (!session.hogar_id) {
+    session.hogar_id = await fetchHogarId();
+    saveSession(session);
+  }
+
+  const pending = await idbGetAll(OUTBOX_STORE);
+  pending.sort((a, b) => a.qid - b.qid);
+
+  for (const job of pending) {
+    if (job.action === "upsert") {
+      const payload = normalizeRecord(job.table, {
+        ...job.payload,
+        hogar_id: job.payload.hogar_id || session.hogar_id
+      });
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/${job.table}?on_conflict=id`, {
+        method: "POST",
+        headers: authHeaders({
+          "Content-Type": "application/json",
+          Prefer: "resolution=merge-duplicates,return=minimal"
+        }),
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) {
+        if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
+          throw new Error(`HTTP ${res.status} en ${job.table}: revisá RLS o hogar_id`);
+        }
+        return;
+      }
+      await idbDelete(OUTBOX_STORE, job.qid);
+    } else if (job.action === "delete") {
+      const res = await fetch(
+        `${SUPABASE_URL}/rest/v1/${job.table}?id=eq.${encodeURIComponent(job.id)}`,
+        {
+          method: "DELETE",
+          headers: authHeaders({ Prefer: "return=minimal" })
+        }
+      );
+      if (!res.ok) {
+        if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
+          throw new Error(`HTTP ${res.status} al borrar en ${job.table}`);
+        }
+        return;
+      }
+      await idbDelete(OUTBOX_STORE, job.qid);
+    }
+  }
+}
+
+async function syncNow(statusMsg = "") {
+  if (isSyncing) return;
+  isSyncing = true;
+  updateAuthUI(statusMsg || "Sincronizando...");
+  try {
+    if (!session || !navigator.onLine) {
+      updateAuthUI(navigator.onLine ? "Sin sesión (modo local)" : "Sin conexión (cola offline activa)");
+      return;
+    }
+    const ok = await refreshSessionIfNeeded();
+    if (!ok) {
+      updateAuthUI("Sesión vencida: volvé a ingresar");
+      return;
+    }
+    await flushOutbox();
+    for (const table of STORES) {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?select=*`, {
+        headers: authHeaders()
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status} al consultar ${table}`);
+      const rows = await res.json();
+      await idbReplaceAll(table, rows.map((r) => normalizeRecord(table, r)));
+    }
+    await reloadLocalAndRender();
+    const pendingCount = (await idbGetAll(OUTBOX_STORE)).length;
+    updateAuthUI(
+      pendingCount > 0
+        ? `Conectado · ${pendingCount} cambio(s) pendiente(s)`
+        : `Sincronizado (${new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })})`
+    );
+  } catch (err) {
+    updateAuthUI(`Error: ${err.message}`);
+  } finally {
+    isSyncing = false;
+  }
+}
+
+function mountAuthCard() {
+  if (document.getElementById("supabaseAuthCard")) return;
+  const header = document.querySelector("header");
+  if (!header) return;
+  const card = document.createElement("div");
+  card.id = "supabaseAuthCard";
+  card.className = "card";
+  header.insertAdjacentElement("afterend", card);
+}
+
+async function updateAuthUI(statusText = "") {
+  mountAuthCard();
+  const card = document.getElementById("supabaseAuthCard");
+  if (!card) return;
+  const pendingCount = db ? (await idbGetAll(OUTBOX_STORE)).length : 0;
+
+  if (!session) {
+    card.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <strong>Sincronización Supabase</strong>
+        <span class="item-meta">${escapeHtml(statusText || `Pendientes: ${pendingCount}`)}</span>
+      </div>
+      <form id="supaLoginForm">
+        <input id="supaEmail" type="email" autocomplete="username" placeholder="Email de Supabase Auth" required />
+        <input id="supaPass" type="password" autocomplete="current-password" placeholder="Contraseña" required />
+        <button type="submit">Entrar y sincronizar</button>
+      </form>
+    `;
+    document.getElementById("supaLoginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const email = document.getElementById("supaEmail").value.trim();
+      const pass = document.getElementById("supaPass").value;
+      try {
+        updateAuthUI("Iniciando sesión...");
+        await signIn(email, pass);
+        await syncNow("Sesión iniciada, sincronizando...");
+      } catch (err) {
+        updateAuthUI(err.message);
+      }
+    });
+    return;
+  }
+
+  card.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+      <div>
+        <strong>${escapeHtml(session.email)}</strong>
+        <div class="item-meta">${escapeHtml(statusText || "Sesión activa")} · Cola offline: ${pendingCount}</div>
+      </div>
+      <div class="backup-btns">
+        <button type="button" class="btn-small" id="supaSyncBtn">Sincronizar</button>
+        <button type="button" class="btn-small" id="supaLogoutBtn">Salir</button>
+      </div>
+    </div>
+  `;
+  document.getElementById("supaSyncBtn").addEventListener("click", () => syncNow());
+  document.getElementById("supaLogoutBtn").addEventListener("click", () => {
+    saveSession(null);
+    updateAuthUI("Sesión cerrada");
+  });
+}
+
+async function reloadLocalAndRender() {
   for (const name of STORES) {
-    state[name] = await getAll(name);
+    state[name] = await idbGetAll(name);
   }
   renderAll();
+}
+
+async function createRecord(storeName, rawData) {
+  const record = normalizeRecord(storeName, {
+    ...rawData,
+    id: newUuid(),
+    hogar_id: session?.hogar_id || null
+  });
+  await idbPut(storeName, record);
+  await enqueueOp({ action: "upsert", table: storeName, payload: record });
+  await reloadLocalAndRender();
+  if (session && navigator.onLine) {
+    await syncNow();
+  } else {
+    updateAuthUI("Guardado en cola offline");
+  }
+}
+
+async function removeRecord(storeName, id) {
+  await idbDelete(storeName, id);
+  await enqueueOp({ action: "delete", table: storeName, id });
+  await reloadLocalAndRender();
+  if (session && navigator.onLine) {
+    await syncNow();
+  } else {
+    updateAuthUI("Eliminación en cola offline");
+  }
 }
 
 function renderInversiones() {
@@ -88,7 +429,7 @@ function renderInversiones() {
     : list.filter((x) => x.titular === selectedOwner);
 
   const capital = filtered.reduce((acc, x) => acc + Number(x.invertido), 0);
-  const actual = filtered.reduce((acc, x) => acc + Number(x.valorActual), 0);
+  const actual = filtered.reduce((acc, x) => acc + Number(x.valor_actual), 0);
   const diff = actual - capital;
   const pct = capital > 0 ? (diff / capital) * 100 : 0;
 
@@ -98,10 +439,10 @@ function renderInversiones() {
   resEl.textContent = `${diff >= 0 ? "+" : ""}${fmt(diff)} (${pct.toFixed(1)}%)`;
   resEl.className = `stat-value ${diff >= 0 ? "pos" : "neg"}`;
 
-  const totalAll = list.reduce((acc, x) => acc + Number(x.valorActual), 0);
+  const totalAll = list.reduce((acc, x) => acc + Number(x.valor_actual), 0);
   const byOwner = {};
   list.forEach((x) => {
-    byOwner[x.titular] = (byOwner[x.titular] || 0) + Number(x.valorActual);
+    byOwner[x.titular] = (byOwner[x.titular] || 0) + Number(x.valor_actual);
   });
 
   const ownerSummary = document.getElementById("ownerSummary");
@@ -138,7 +479,7 @@ function renderInversiones() {
   const listEl = document.getElementById("invList");
   listEl.innerHTML = filtered.length
     ? filtered.map((x) => {
-        const gan = Number(x.valorActual) - Number(x.invertido);
+        const gan = Number(x.valor_actual) - Number(x.invertido);
         return `
           <div class="item">
             <div>
@@ -146,9 +487,9 @@ function renderInversiones() {
               <div class="item-meta">Titular: ${escapeHtml(x.titular)} · ${escapeHtml(x.moneda)}</div>
             </div>
             <div class="item-right">
-              <div><strong>${fmt(x.valorActual, x.moneda)}</strong></div>
+              <div><strong>${fmt(x.valor_actual, x.moneda)}</strong></div>
               <div class="item-meta ${gan >= 0 ? "pos" : "neg"}">${gan >= 0 ? "+" : ""}${fmt(gan, x.moneda)}</div>
-              <button type="button" class="del-btn" data-store="inversiones" data-id="${x.id}">Eliminar</button>
+              <button type="button" class="del-btn" data-store="inversiones" data-id="${escapeHtml(x.id)}">Eliminar</button>
             </div>
           </div>
         `;
@@ -181,7 +522,7 @@ function renderMovimientos(storeName, listId, mesId, totalId) {
           </div>
           <div class="item-right">
             <div><strong>${fmt(x.monto)}</strong></div>
-            <button type="button" class="del-btn" data-store="${storeName}" data-id="${x.id}">Eliminar</button>
+            <button type="button" class="del-btn" data-store="${storeName}" data-id="${escapeHtml(x.id)}">Eliminar</button>
           </div>
         </div>
       `).join("")
@@ -199,10 +540,7 @@ function renderAll() {
   balEl.className = `stat-value ${balance >= 0 ? "pos" : "neg"}`;
 
   document.querySelectorAll(".del-btn").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      await deleteItem(btn.dataset.store, Number(btn.dataset.id));
-      await reloadAll();
-    });
+    btn.addEventListener("click", () => removeRecord(btn.dataset.store, btn.dataset.id));
   });
 }
 
@@ -217,20 +555,19 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
 
 document.getElementById("invForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  await addItem("inversiones", {
+  await createRecord("inversiones", {
     activo: document.getElementById("invActivo").value.trim(),
     titular: document.getElementById("invTitular").value.trim(),
     moneda: document.getElementById("invMoneda").value,
     invertido: Number(document.getElementById("invInvertido").value),
-    valorActual: Number(document.getElementById("invValor").value)
+    valor_actual: Number(document.getElementById("invValor").value)
   });
   e.target.reset();
-  await reloadAll();
 });
 
 document.getElementById("gastoForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  await addItem("gastos", {
+  await createRecord("gastos", {
     descripcion: document.getElementById("gastoDesc").value.trim(),
     categoria: document.getElementById("gastoCat").value.trim(),
     monto: Number(document.getElementById("gastoMonto").value),
@@ -238,12 +575,11 @@ document.getElementById("gastoForm").addEventListener("submit", async (e) => {
   });
   e.target.reset();
   document.getElementById("gastoFecha").value = new Date().toISOString().slice(0, 10);
-  await reloadAll();
 });
 
 document.getElementById("ingresoForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  await addItem("ingresos", {
+  await createRecord("ingresos", {
     descripcion: document.getElementById("ingresoDesc").value.trim(),
     categoria: document.getElementById("ingresoCat").value.trim(),
     monto: Number(document.getElementById("ingresoMonto").value),
@@ -251,7 +587,6 @@ document.getElementById("ingresoForm").addEventListener("submit", async (e) => {
   });
   e.target.reset();
   document.getElementById("ingresoFecha").value = new Date().toISOString().slice(0, 10);
-  await reloadAll();
 });
 
 document.getElementById("exportBtn").addEventListener("click", () => {
@@ -275,23 +610,41 @@ document.getElementById("importFile").addEventListener("change", async (e) => {
   for (const name of STORES) {
     if (Array.isArray(parsed[name])) {
       for (const item of parsed[name]) {
-        const clean = { ...item };
-        delete clean.id;
-        await addItem(name, clean);
+        const normalized = normalizeRecord(name, {
+          ...item,
+          id: typeof item.id === "string" && item.id.includes("-") ? item.id : newUuid()
+        });
+        await idbPut(name, normalized);
+        await enqueueOp({ action: "upsert", table: name, payload: normalized });
       }
     }
   }
   e.target.value = "";
-  await reloadAll();
+  await reloadLocalAndRender();
+  if (session && navigator.onLine) {
+    await syncNow();
+  } else {
+    updateAuthUI("Respaldo en cola offline");
+  }
+});
+
+window.addEventListener("online", () => {
+  if (session) syncNow("Conexión recuperada, sincronizando...");
 });
 
 (async function init() {
   const today = new Date().toISOString().slice(0, 10);
   document.getElementById("gastoFecha").value = today;
   document.getElementById("ingresoFecha").value = today;
+  session = loadSession();
   db = await openDB();
-  await reloadAll();
+  await reloadLocalAndRender();
+  await updateAuthUI();
+  if (session && navigator.onLine) {
+    await syncNow();
+  }
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 })();
+
