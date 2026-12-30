@@ -12,7 +12,21 @@ let session = null;
 let selectedOwner = "Todos";
 let isSyncing = false;
 const state = { inversiones: [], gastos: [], ingresos: [] };
+let dolarRate = 0;
 
+async function fetchDolar() {
+  const tipo = document.getElementById("dolarTipo")?.value || "mep";
+  const infoEl = document.getElementById("dolarInfo");
+  try {
+    const res = await fetch(`https://dolarapi.com{tipo}`);
+    const data = await res.json();
+    dolarRate = Number(data.venta || 0);
+    if (infoEl) infoEl.textContent = `Dólar ${tipo.toUpperCase()}: ${fmt(dolarRate, "ARS")}`;
+  } catch {
+    if (infoEl) infoEl.textContent = "Dólar: sin conexión";
+  }
+  renderInversiones();
+}
 const titles = {
   inversiones: "Inversiones",
   gastos: "Gastos",
@@ -445,6 +459,10 @@ const capital = summaryRows.reduce((acc, x) => acc + Number(x.invertido), 0);
 const actual = summaryRows.reduce((acc, x) => acc + Number(x.valor_actual), 0);
 const diff = actual - capital;
 const pct = capital > 0 ? (diff / capital) * 100 : 0;
+  const capitalUsd = dolarRate > 0 ? capital / dolarRate : 0;
+document.getElementById("invCapital").textContent = fmt(capital, "ARS");
+document.getElementById("invCapitalUsd").textContent = fmt(capitalUsd, "USD");
+
 
   
   document.getElementById("invCapital").textContent = fmt(capital);
@@ -653,6 +671,8 @@ window.addEventListener("online", () => {
   session = loadSession();
   db = await openDB();
   await reloadLocalAndRender();
+  document.getElementById("dolarTipo").addEventListener("change", fetchDolar);
+fetchDolar();
   await updateAuthUI();
   if (session && navigator.onLine) {
     await syncNow();
