@@ -11,61 +11,9 @@ let db;
 let session = null;
 let selectedOwner = "Todos";
 let isSyncing = false;
-const state = { inversiones: [], gastos: [], ingresos: [] };
 let dolarRate = 0;
 let marketPrices = {};
-
-async function fetchMarketPrices() {
-  const base = "https://data912.com";
-  const feeds = [
-    { path: "/live/arg_cedears", factor: 1 },
-    { path: "/live/arg_stocks", factor: 1 },
-    { path: "/live/arg_bonds", factor: 0.01 },
-    { path: "/live/arg_notes", factor: 0.01 },
-    { path: "/live/arg_corp", factor: 0.01 }
-  ];
-  const next = {};
-  await Promise.allSettled(
-    feeds.map(async (f) => {
-      const res = await fetch(base + f.path);
-      const rows = await res.json();
-      if (!Array.isArray(rows)) return;
-      rows.forEach((r) => {
-        const key = String(r.symbol || r.ticker || "").trim().toUpperCase();
-        const px = Number(r.c ?? r.px_bid ?? r.px_ask ?? r.price ?? 0);
-        if (key && px > 0) next[key] = px * f.factor;
-      });
-    })
-  );
-  marketPrices = next;
-  renderInversiones();
-}
-
-function getLiveValue(row) {
-  const qty = Number(row.valor_actual || 0);
-  const ticker = String(row.activo || "").trim().toUpperCase().split(/\s+/).pop();
-  const px = marketPrices[ticker] || 0;
-  return qty * px;
-}
-
-
-
-async function fetchDolar() {
-  const tipo = document.getElementById("dolarTipo")?.value || "mep";
-  const casa = tipo === "mep" ? "bolsa" : tipo;
-  const url = "https://dolarapi.com" + "/v1/dolares/" + casa;
-  const infoEl = document.getElementById("dolarInfo");
-  try {
-    const res = await fetch(url);
-    const data = await res.json();
-    dolarRate = data.venta != null ? Number(data.venta) : 0;
-    if (infoEl) infoEl.textContent = "Dólar " + tipo.toUpperCase() + ": " + fmt(dolarRate, "ARS");
-  } catch {
-    if (infoEl) infoEl.textContent = "Dólar: sin conexión";
-  }
-  renderInversiones();
-}
-
+const state = { inversiones: [], gastos: [], ingresos: [] };
 
 const titles = {
   inversiones: "Inversiones",
@@ -75,10 +23,10 @@ const titles = {
 
 function fmt(amount, currency = "ARS") {
   const prefix = currency === "USD" ? "US$" : "$";
-  return `${prefix}${Number(amount || 0).toLocaleString("es-AR", {
+  return prefix + Number(amount || 0).toLocaleString("es-AR", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
-  })}`;
+  });
 }
 
 function escapeHtml(text) {
@@ -185,13 +133,13 @@ function authHeaders(extra = {}) {
     ...extra
   };
   if (session?.access_token) {
-    headers.Authorization = `Bearer ${session.access_token}`;
+    headers.Authorization = "Bearer " + session.access_token;
   }
   return headers;
 }
 
 async function signIn(email, password) {
-  const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+  const res = await fetch(SUPABASE_URL + "/auth/v1/token?grant_type=password", {
     method: "POST",
     headers: {
       apikey: PUBLISHABLE_KEY,
@@ -221,7 +169,7 @@ async function refreshSessionIfNeeded() {
   const now = Math.floor(Date.now() / 1000);
   if (session.expires_at && session.expires_at - now > 90) return true;
 
-  const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, {
+  const res = await fetch(SUPABASE_URL + "/auth/v1/token?grant_type=refresh_token", {
     method: "POST",
     headers: {
       apikey: PUBLISHABLE_KEY,
@@ -246,11 +194,11 @@ async function refreshSessionIfNeeded() {
 }
 
 async function fetchHogarId() {
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/miembros_hogar?select=hogar_id&limit=1`, {
+  const res = await fetch(SUPABASE_URL + "/rest/v1/miembros_hogar?select=hogar_id&limit=1", {
     headers: authHeaders()
   });
   if (!res.ok) {
-    throw new Error(`Error ${res.status} al leer miembros_hogar`);
+    throw new Error("Error " + res.status + " al leer miembros_hogar");
   }
   const rows = await res.json();
   if (!rows.length) {
@@ -259,22 +207,70 @@ async function fetchHogarId() {
   return rows[0].hogar_id;
 }
 
-function normalizeRecord(storeName, row) {
- if (storeName === "inversiones") {
-  return {
-    id: row.id || newUuid(),
-    hogar_id: row.hogar_id || session?.hogar_id || null,
-    activo: row.activo,
-    titular: row.titular,
-    moneda: row.moneda || "ARS",
-    invertido: Number(row.invertido || 0),
-    valor_actual: Number(row.valor_actual ?? row.valorActual ?? 0),
-    fecha_compra: row.fecha_compra || new Date().toISOString().slice(0, 10),
-    tipo_inversion: row.tipo_inversion || "Acciones Cedear",
-    tasa_cerrada: row.tasa_cerrada != null && row.tasa_cerrada !== "" ? Number(row.tasa_cerrada) : null
-  };
+async function fetchDolar() {
+  const tipo = document.getElementById("dolarTipo")?.value || "mep";
+  const casa = tipo === "mep" ? "bolsa" : tipo;
+  const url = "https://dolarapi.com" + "/v1/dolares/" + casa;
+  const infoEl = document.getElementById("dolarInfo");
+  try {
+    const res = await fetch(url);
+    const data = await res.json();
+    dolarRate = data.venta != null ? Number(data.venta) : 0;
+    if (infoEl) infoEl.textContent = "Dólar " + tipo.toUpperCase() + ": " + fmt(dolarRate, "ARS");
+  } catch {
+    if (infoEl) infoEl.textContent = "Dólar: sin conexión";
+  }
+  renderInversiones();
 }
 
+async function fetchMarketPrices() {
+  const base = "https://data912.com";
+  const feeds = [
+    { path: "/live/arg_cedears", factor: 1 },
+    { path: "/live/arg_stocks", factor: 1 },
+    { path: "/live/arg_bonds", factor: 0.01 },
+    { path: "/live/arg_notes", factor: 0.01 },
+    { path: "/live/arg_corp", factor: 0.01 }
+  ];
+  const next = {};
+  await Promise.allSettled(
+    feeds.map(async (f) => {
+      const res = await fetch(base + f.path);
+      const rows = await res.json();
+      if (!Array.isArray(rows)) return;
+      rows.forEach((r) => {
+        const key = String(r.symbol || r.ticker || "").trim().toUpperCase();
+        const px = Number(r.c ?? r.px_bid ?? r.px_ask ?? r.price ?? 0);
+        if (key && px > 0) next[key] = px * f.factor;
+      });
+    })
+  );
+  marketPrices = next;
+  renderInversiones();
+}
+
+function getLiveValue(row) {
+  const qty = Number(row.valor_actual || 0);
+  const ticker = String(row.activo || "").trim().toUpperCase().split(/\s+/).pop();
+  const px = marketPrices[ticker] || 0;
+  return qty * px;
+}
+
+function normalizeRecord(storeName, row) {
+  if (storeName === "inversiones") {
+    return {
+      id: row.id || newUuid(),
+      hogar_id: row.hogar_id || session?.hogar_id || null,
+      activo: row.activo,
+      titular: row.titular,
+      moneda: row.moneda || "ARS",
+      invertido: Number(row.invertido || 0),
+      valor_actual: Number(row.valor_actual ?? row.valorActual ?? 0),
+      fecha_compra: row.fecha_compra || new Date().toISOString().slice(0, 10),
+      tipo_inversion: row.tipo_inversion || "Acciones Cedear",
+      tasa_cerrada: row.tasa_cerrada != null && row.tasa_cerrada !== "" ? Number(row.tasa_cerrada) : null
+    };
+  }
   return {
     id: row.id || newUuid(),
     hogar_id: row.hogar_id || session?.hogar_id || null,
@@ -284,7 +280,6 @@ function normalizeRecord(storeName, row) {
     fecha: row.fecha
   };
 }
-
 async function enqueueOp(op) {
   await idbPut(OUTBOX_STORE, {
     ...op,
@@ -310,7 +305,7 @@ async function flushOutbox() {
         ...job.payload,
         hogar_id: job.payload.hogar_id || session.hogar_id
       });
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/${job.table}?on_conflict=id`, {
+      const res = await fetch(SUPABASE_URL + "/rest/v1/" + job.table + "?on_conflict=id", {
         method: "POST",
         headers: authHeaders({
           "Content-Type": "application/json",
@@ -320,14 +315,14 @@ async function flushOutbox() {
       });
       if (!res.ok) {
         if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
-          throw new Error(`HTTP ${res.status} en ${job.table}: revisá RLS o hogar_id`);
+          throw new Error("HTTP " + res.status + " en " + job.table + ": revisá RLS o hogar_id");
         }
         return;
       }
       await idbDelete(OUTBOX_STORE, job.qid);
     } else if (job.action === "delete") {
       const res = await fetch(
-        `${SUPABASE_URL}/rest/v1/${job.table}?id=eq.${encodeURIComponent(job.id)}`,
+        SUPABASE_URL + "/rest/v1/" + job.table + "?id=eq." + encodeURIComponent(job.id),
         {
           method: "DELETE",
           headers: authHeaders({ Prefer: "return=minimal" })
@@ -335,7 +330,7 @@ async function flushOutbox() {
       );
       if (!res.ok) {
         if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
-          throw new Error(`HTTP ${res.status} al borrar en ${job.table}`);
+          throw new Error("HTTP " + res.status + " al borrar en " + job.table);
         }
         return;
       }
@@ -360,10 +355,10 @@ async function syncNow(statusMsg = "") {
     }
     await flushOutbox();
     for (const table of STORES) {
-      const res = await fetch(`${SUPABASE_URL}/rest/v1/${table}?select=*`, {
+      const res = await fetch(SUPABASE_URL + "/rest/v1/" + table + "?select=*", {
         headers: authHeaders()
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status} al consultar ${table}`);
+      if (!res.ok) throw new Error("HTTP " + res.status + " al consultar " + table);
       const rows = await res.json();
       await idbReplaceAll(table, rows.map((r) => normalizeRecord(table, r)));
     }
@@ -371,11 +366,11 @@ async function syncNow(statusMsg = "") {
     const pendingCount = (await idbGetAll(OUTBOX_STORE)).length;
     updateAuthUI(
       pendingCount > 0
-        ? `Conectado · ${pendingCount} cambio(s) pendiente(s)`
-        : `Sincronizado (${new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" })})`
+        ? "Conectado · " + pendingCount + " cambio(s) pendiente(s)"
+        : "Sincronizado (" + new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" }) + ")"
     );
   } catch (err) {
-    updateAuthUI(`Error: ${err.message}`);
+    updateAuthUI("Error: " + err.message);
   } finally {
     isSyncing = false;
   }
@@ -398,17 +393,15 @@ async function updateAuthUI(statusText = "") {
   const pendingCount = db ? (await idbGetAll(OUTBOX_STORE)).length : 0;
 
   if (!session) {
-    card.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-        <strong>Sincronización Supabase</strong>
-        <span class="item-meta">${escapeHtml(statusText || `Pendientes: ${pendingCount}`)}</span>
-      </div>
-      <form id="supaLoginForm">
-        <input id="supaEmail" type="email" autocomplete="username" placeholder="Email de Supabase Auth" required />
-        <input id="supaPass" type="password" autocomplete="current-password" placeholder="Contraseña" required />
-        <button type="submit">Entrar y sincronizar</button>
-      </form>
-    `;
+    card.innerHTML = "<div style=\"display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;\">"
+      + "<strong>Sincronización Supabase</strong>"
+      + "<span class=\"item-meta\">" + escapeHtml(statusText || "Pendientes: " + pendingCount) + "</span>"
+      + "</div>"
+      + "<form id=\"supaLoginForm\">"
+      + "<input id=\"supaEmail\" type=\"email\" autocomplete=\"username\" placeholder=\"Email de Supabase Auth\" required />"
+      + "<input id=\"supaPass\" type=\"password\" autocomplete=\"current-password\" placeholder=\"Contraseña\" required />"
+      + "<button type=\"submit\">Entrar y sincronizar</button>"
+      + "</form>";
     document.getElementById("supaLoginForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const email = document.getElementById("supaEmail").value.trim();
@@ -424,18 +417,15 @@ async function updateAuthUI(statusText = "") {
     return;
   }
 
-  card.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-      <div>
-        <strong>${escapeHtml(session.email)}</strong>
-        <div class="item-meta">${escapeHtml(statusText || "Sesión activa")} · Cola offline: ${pendingCount}</div>
-      </div>
-      <div class="backup-btns">
-        <button type="button" class="btn-small" id="supaSyncBtn">Sincronizar</button>
-        <button type="button" class="btn-small" id="supaLogoutBtn">Salir</button>
-      </div>
-    </div>
-  `;
+  card.innerHTML = "<div style=\"display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;\">"
+    + "<div>"
+    + "<strong>" + escapeHtml(session.email) + "</strong>"
+    + "<div class=\"item-meta\">" + escapeHtml(statusText || "Sesión activa") + " · Cola offline: " + pendingCount + "</div>"
+    + "</div>"
+    + "<div class=\"backup-btns\">"
+    + "<button type=\"button\" class=\"btn-small\" id=\"supaSyncBtn\">Sincronizar</button>"
+    + "<button type=\"button\" class=\"btn-small\" id=\"supaLogoutBtn\">Salir</button>"
+    + "</div></div>";
   document.getElementById("supaSyncBtn").addEventListener("click", () => syncNow());
   document.getElementById("supaLogoutBtn").addEventListener("click", () => {
     saveSession(null);
@@ -477,48 +467,76 @@ async function removeRecord(storeName, id) {
   }
 }
 
+function calcDias(fechaStr) {
+  if (!fechaStr) return 1;
+  const d0 = new Date(fechaStr + "T00:00:00");
+  const hoy = new Date();
+  const d1 = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+  const diff = Math.floor((d1 - d0) / 86400000);
+  return diff > 0 ? diff : 1;
+}
+
+function isRentaFija(tipo) {
+  return String(tipo || "").toLowerCase().includes("bono");
+}
+
+function calcMetricas(row, capitalPorTitular) {
+  const compra = Number(row.invertido || 0);
+  const actual = getLiveValue(row);
+  const ganancia = actual - compra;
+  const dias = calcDias(row.fecha_compra);
+  const rf = isRentaFija(row.tipo_inversion);
+  const tna = rf && row.tasa_cerrada != null
+    ? Number(row.tasa_cerrada)
+    : (compra > 0 ? ((ganancia / compra) / dias) * 365 * 100 : 0);
+  const capTitular = capitalPorTitular[row.titular] || 0;
+  const porcCap = capTitular > 0 ? (compra / capTitular) * 100 : 0;
+  const tnaSobreCap = tna * (porcCap / 100);
+  return { compra, actual, ganancia, dias, tna, porcCap, tnaSobreCap };
+}
+
 function renderInversiones() {
   const list = state.inversiones;
   const owners = ["Todos", ...new Set(list.map((x) => x.titular))];
   if (!owners.includes(selectedOwner)) selectedOwner = "Todos";
 
+  const summarySelect = document.getElementById("resumenTitularFilter");
+  const prevSummaryOwner = summarySelect?.value || "Todos";
+  const summaryOwner = owners.includes(prevSummaryOwner) ? prevSummaryOwner : "Todos";
+
+  if (summarySelect) {
+    summarySelect.innerHTML = owners
+      .map((o) => "<option value=\"" + escapeHtml(o) + "\">" + escapeHtml(o) + "</option>")
+      .join("");
+    summarySelect.value = summaryOwner;
+    summarySelect.onchange = () => renderInversiones();
+  }
+
+  const summaryRows = summaryOwner === "Todos"
+    ? list
+    : list.filter((x) => x.titular === summaryOwner);
+
+  const capital = summaryRows.reduce((acc, x) => acc + Number(x.invertido), 0);
+  const capitalUsd = dolarRate > 0 ? capital / dolarRate : 0;
+  const actual = summaryRows.reduce((acc, x) => acc + getLiveValue(x), 0);
+  const diff = actual - capital;
+  const pct = capital > 0 ? (diff / capital) * 100 : 0;
+
+  document.getElementById("invCapital").textContent = fmt(capital, "ARS");
+  document.getElementById("invCapitalUsd").textContent = fmt(capitalUsd, "USD");
+  document.getElementById("invActual").textContent = fmt(actual, "ARS");
+  const resEl = document.getElementById("invResultado");
+  resEl.textContent = (diff >= 0 ? "+" : "") + fmt(diff, "ARS") + " (" + pct.toFixed(1) + "%)";
+  resEl.className = "stat-value " + (diff >= 0 ? "pos" : "neg");
+
   const filtered = selectedOwner === "Todos"
     ? list
     : list.filter((x) => x.titular === selectedOwner);
-const summarySelect = document.getElementById("resumenTitularFilter");
-const prevSummaryOwner = summarySelect.value || "Todos";
-const summaryOwner = owners.includes(prevSummaryOwner) ? prevSummaryOwner : "Todos";
 
-summarySelect.innerHTML = owners
-  .map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`)
-  .join("");
-summarySelect.value = summaryOwner;
-summarySelect.onchange = () => renderInversiones();
-
-const summaryRows = summaryOwner === "Todos"
-  ? list
-  : list.filter((x) => x.titular === summaryOwner);
-
-const capital = summaryRows.reduce((acc, x) => acc + Number(x.invertido), 0);
-const actual = summaryRows.reduce((acc, x) => acc + getLiveValue(x), 0);
-const diff = actual - capital;
-const pct = capital > 0 ? (diff / capital) * 100 : 0;
-  const capitalUsd = dolarRate > 0 ? capital / dolarRate : 0;
-document.getElementById("invCapital").textContent = fmt(capital, "ARS");
-document.getElementById("invCapitalUsd").textContent = fmt(capitalUsd, "USD");
-
-
-  
-  document.getElementById("invCapital").textContent = fmt(capital);
-  document.getElementById("invActual").textContent = fmt(actual);
-  const resEl = document.getElementById("invResultado");
-  resEl.textContent = `${diff >= 0 ? "+" : ""}${fmt(diff)} (${pct.toFixed(1)}%)`;
-  resEl.className = `stat-value ${diff >= 0 ? "pos" : "neg"}`;
-
-  const totalAll = list.reduce((acc, x) => acc + Number(x.valor_actual), 0);
+  const totalAll = list.reduce((acc, x) => acc + getLiveValue(x), 0);
   const byOwner = {};
   list.forEach((x) => {
-    byOwner[x.titular] = (byOwner[x.titular] || 0) + Number(x.valor_actual);
+    byOwner[x.titular] = (byOwner[x.titular] || 0) + getLiveValue(x);
   });
 
   const ownerSummary = document.getElementById("ownerSummary");
@@ -526,24 +544,19 @@ document.getElementById("invCapitalUsd").textContent = fmt(capitalUsd, "USD");
   ownerSummary.innerHTML = ownerEntries.length
     ? ownerEntries.map(([titular, monto]) => {
         const share = totalAll > 0 ? (monto / totalAll) * 100 : 0;
-        return `
-          <div class="owner-row">
-            <div class="owner-head">
-              <strong>${escapeHtml(titular)}</strong>
-              <span>${fmt(monto)} (${share.toFixed(1)}%)</span>
-            </div>
-            <div class="bar-bg"><div class="bar-fill" style="width:${share.toFixed(1)}%"></div></div>
-          </div>
-        `;
+        return "<div class=\"owner-row\">"
+          + "<div class=\"owner-head\"><strong>" + escapeHtml(titular) + "</strong>"
+          + "<span>" + fmt(monto) + " (" + share.toFixed(1) + "%)</span></div>"
+          + "<div class=\"bar-bg\"><div class=\"bar-fill\" style=\"width:" + share.toFixed(1) + "%\"></div></div>"
+          + "</div>";
       }).join("")
-    : `<p class="empty">Sin inversiones cargadas.</p>`;
+    : "<p class=\"empty\">Sin inversiones cargadas.</p>";
 
   const filtersEl = document.getElementById("ownerFilters");
-  filtersEl.innerHTML = owners.map((o) => `
-    <button type="button" class="chip ${o === selectedOwner ? "active" : ""}" data-owner="${escapeHtml(o)}">
-      ${escapeHtml(o)}
-    </button>
-  `).join("");
+  filtersEl.innerHTML = owners.map((o) => (
+    "<button type=\"button\" class=\"chip " + (o === selectedOwner ? "active" : "") + "\" data-owner=\"" + escapeHtml(o) + "\">"
+    + escapeHtml(o) + "</button>"
+  )).join("");
 
   filtersEl.querySelectorAll(".chip").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -552,62 +565,65 @@ document.getElementById("invCapitalUsd").textContent = fmt(capitalUsd, "USD");
     });
   });
 
- const capitalPorTitular = {};
-list.forEach((x) => {
-  capitalPorTitular[x.titular] = (capitalPorTitular[x.titular] || 0) + Number(x.invertido || 0);
-});
+  const capitalPorTitular = {};
+  list.forEach((x) => {
+    capitalPorTitular[x.titular] = (capitalPorTitular[x.titular] || 0) + Number(x.invertido || 0);
+  });
 
-const listEl = document.getElementById("invList");
-if (filtered.length) {
-  const rowsHtml = filtered.map((x) => {
+  const listEl = document.getElementById("invList");
+  if (filtered.length) {
+    const rowsHtml = filtered.map((x) => {
+      const m = calcMetricas(x, capitalPorTitular);
+      const cls = m.ganancia >= 0 ? "pos" : "neg";
+      return "<tr>"
+        + "<td>" + escapeHtml(x.titular) + "</td>"
+        + "<td><strong>" + escapeHtml(x.activo) + "</strong></td>"
+        + "<td>" + escapeHtml(x.fecha_compra || "") + "</td>"
+        + "<td>" + fmt(m.compra, x.moneda) + "</td>"
+        + "<td>" + fmt(m.actual, x.moneda) + "</td>"
+        + "<td class=\"" + cls + "\">" + (m.ganancia >= 0 ? "+" : "") + fmt(m.ganancia, x.moneda) + "</td>"
+        + "<td>" + m.tna.toFixed(2) + "% (" + m.dias + "d)</td>"
+        + "<td>" + m.porcCap.toFixed(2) + "%</td>"
+        + "<td>" + m.tnaSobreCap.toFixed(2) + "%</td>"
+        + "<td>" + escapeHtml(x.tipo_inversion || "") + "</td>"
+        + "<td><button type=\"button\" class=\"del-btn\" data-store=\"inversiones\" data-id=\"" + escapeHtml(x.id) + "\">Eliminar</button></td>"
+        + "</tr>";
+    }).join("");
+
+    listEl.innerHTML = "<table style=\"width:100%;border-collapse:collapse;font-size:0.76rem;white-space:nowrap;\">"
+      + "<thead><tr>"
+      + "<th style=\"text-align:left;padding:6px;\">Titular</th>"
+      + "<th style=\"text-align:left;padding:6px;\">Título</th>"
+      + "<th style=\"text-align:left;padding:6px;\">Fecha compra</th>"
+      + "<th style=\"text-align:right;padding:6px;\">Valor compra</th>"
+      + "<th style=\"text-align:right;padding:6px;\">Valor actual</th>"
+      + "<th style=\"text-align:right;padding:6px;\">Ganancia</th>"
+      + "<th style=\"text-align:right;padding:6px;\">TNA</th>"
+      + "<th style=\"text-align:right;padding:6px;\">% cap. titular</th>"
+      + "<th style=\"text-align:right;padding:6px;\">TNA s/ cap.</th>"
+      + "<th style=\"text-align:left;padding:6px;\">Tipo</th>"
+      + "<th></th>"
+      + "</tr></thead><tbody>" + rowsHtml + "</tbody></table>";
+  } else {
+    listEl.innerHTML = "<p class=\"empty\">No hay inversiones para mostrar.</p>";
+  }
+
+  const avgByOwner = {};
+  list.forEach((x) => {
     const m = calcMetricas(x, capitalPorTitular);
-    const cls = m.ganancia >= 0 ? "pos" : "neg";
-    return "<tr>"
-      + "<td>" + escapeHtml(x.titular) + "</td>"
-      + "<td><strong>" + escapeHtml(x.activo) + "</strong></td>"
-      + "<td>" + escapeHtml(x.fecha_compra || "") + "</td>"
-      + "<td>" + fmt(m.compra, x.moneda) + "</td>"
-      + "<td>" + fmt(m.actual, x.moneda) + "</td>"
-      + "<td class=\"" + cls + "\">" + (m.ganancia >= 0 ? "+" : "") + fmt(m.ganancia, x.moneda) + "</td>"
-      + "<td>" + m.tna.toFixed(2) + "% (" + m.dias + "d)</td>"
-      + "<td>" + m.porcCap.toFixed(2) + "%</td>"
-      + "<td>" + m.tnaSobreCap.toFixed(2) + "%</td>"
-      + "<td>" + escapeHtml(x.tipo_inversion || "") + "</td>"
-      + "<td><button type=\"button\" class=\"del-btn\" data-store=\"inversiones\" data-id=\"" + escapeHtml(x.id) + "\">Eliminar</button></td>"
-      + "</tr>";
-  }).join("");
-
-  listEl.innerHTML = "<table style=\"width:100%;border-collapse:collapse;font-size:0.76rem;white-space:nowrap;\">"
-    + "<thead><tr>"
-    + "<th style=\"text-align:left;padding:6px;\">Titular</th>"
-    + "<th style=\"text-align:left;padding:6px;\">Título</th>"
-    + "<th style=\"text-align:left;padding:6px;\">Fecha compra</th>"
-    + "<th style=\"text-align:right;padding:6px;\">Valor compra</th>"
-    + "<th style=\"text-align:right;padding:6px;\">Valor actual</th>"
-    + "<th style=\"text-align:right;padding:6px;\">Ganancia</th>"
-    + "<th style=\"text-align:right;padding:6px;\">TNA</th>"
-    + "<th style=\"text-align:right;padding:6px;\">% cap. titular</th>"
-    + "<th style=\"text-align:right;padding:6px;\">TNA s/ cap.</th>"
-    + "<th style=\"text-align:left;padding:6px;\">Tipo</th>"
-    + "<th></th>"
-    + "</tr></thead><tbody>" + rowsHtml + "</tbody></table>";
-} else {
-  listEl.innerHTML = "<p class=\"empty\">No hay inversiones para mostrar.</p>";
+    avgByOwner[x.titular] = (avgByOwner[x.titular] || 0) + m.tnaSobreCap;
+  });
+  const avgEl = document.getElementById("ownerAvgTna");
+  if (avgEl) {
+    const avgEntries = Object.entries(avgByOwner).sort((a, b) => b[1] - a[1]);
+    avgEl.innerHTML = avgEntries.length
+      ? avgEntries.map(([titular, tasa]) => (
+          "<div class=\"item\"><strong>" + escapeHtml(titular) + "</strong>"
+          + "<span class=\"" + (tasa >= 0 ? "pos" : "neg") + "\"><strong>" + tasa.toFixed(2) + "% TNA</strong></span></div>"
+        )).join("")
+      : "<p class=\"empty\">Sin inversiones cargadas.</p>";
+  }
 }
-
-const avgByOwner = {};
-list.forEach((x) => {
-  const m = calcMetricas(x, capitalPorTitular);
-  avgByOwner[x.titular] = (avgByOwner[x.titular] || 0) + m.tnaSobreCap;
-});
-const avgEl = document.getElementById("ownerAvgTna");
-const avgEntries = Object.entries(avgByOwner).sort((a, b) => b[1] - a[1]);
-avgEl.innerHTML = avgEntries.length
-  ? avgEntries.map(([titular, tasa]) => (
-      "<div class=\"item\"><strong>" + escapeHtml(titular) + "</strong>"
-      + "<span class=\"" + (tasa >= 0 ? "pos" : "neg") + "\"><strong>" + tasa.toFixed(2) + "% TNA</strong></span></div>"
-    )).join("")
-  : "<p class=\"empty\">Sin inversiones cargadas.</p>";
 
 function currentMonthPrefix() {
   return new Date().toISOString().slice(0, 7);
@@ -626,19 +642,15 @@ function renderMovimientos(storeName, listId, mesId, totalId) {
 
   const listEl = document.getElementById(listId);
   listEl.innerHTML = sorted.length
-    ? sorted.map((x) => `
-        <div class="item">
-          <div>
-            <strong>${escapeHtml(x.descripcion)}</strong>
-            <div class="item-meta">${escapeHtml(x.categoria)} · ${escapeHtml(x.fecha)}</div>
-          </div>
-          <div class="item-right">
-            <div><strong>${fmt(x.monto)}</strong></div>
-            <button type="button" class="del-btn" data-store="${storeName}" data-id="${escapeHtml(x.id)}">Eliminar</button>
-          </div>
-        </div>
-      `).join("")
-    : `<p class="empty">Todavía no hay registros.</p>`;
+    ? sorted.map((x) => (
+        "<div class=\"item\">"
+        + "<div><strong>" + escapeHtml(x.descripcion) + "</strong>"
+        + "<div class=\"item-meta\">" + escapeHtml(x.categoria) + " · " + escapeHtml(x.fecha) + "</div></div>"
+        + "<div class=\"item-right\"><div><strong>" + fmt(x.monto) + "</strong></div>"
+        + "<button type=\"button\" class=\"del-btn\" data-store=\"" + storeName + "\" data-id=\"" + escapeHtml(x.id) + "\">Eliminar</button></div>"
+        + "</div>"
+      )).join("")
+    : "<p class=\"empty\">Todavía no hay registros.</p>";
   return mesSum;
 }
 
@@ -648,8 +660,8 @@ function renderAll() {
   const ingresoMes = renderMovimientos("ingresos", "ingresoList", "ingresoMes", null);
   const balance = ingresoMes - gastoMes;
   const balEl = document.getElementById("balanceMes");
-  balEl.textContent = `${balance >= 0 ? "+" : ""}${fmt(balance)}`;
-  balEl.className = `stat-value ${balance >= 0 ? "pos" : "neg"}`;
+  balEl.textContent = (balance >= 0 ? "+" : "") + fmt(balance);
+  balEl.className = "stat-value " + (balance >= 0 ? "pos" : "neg");
 
   document.querySelectorAll(".del-btn").forEach((btn) => {
     btn.addEventListener("click", () => removeRecord(btn.dataset.store, btn.dataset.id));
@@ -660,25 +672,26 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     const tab = btn.dataset.tab;
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
-    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
+    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + tab));
     document.getElementById("pageTitle").textContent = titles[tab];
   });
 });
 
 document.getElementById("invForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-const tasaRaw = document.getElementById("invTasaCerrada").value;
-await createRecord("inversiones", {
-  activo: document.getElementById("invActivo").value.trim(),
-  titular: document.getElementById("invTitular").value.trim(),
-  moneda: document.getElementById("invMoneda").value,
-  invertido: Number(document.getElementById("invInvertido").value),
-  valor_actual: Number(document.getElementById("invCantidad").value),
-  fecha_compra: document.getElementById("invFecha").value,
-  tipo_inversion: document.getElementById("invTipo").value,
-  tasa_cerrada: tasaRaw !== "" ? Number(tasaRaw) : null
-});
+  const tasaRaw = document.getElementById("invTasaCerrada").value;
+  await createRecord("inversiones", {
+    activo: document.getElementById("invActivo").value.trim(),
+    titular: document.getElementById("invTitular").value.trim(),
+    moneda: document.getElementById("invMoneda").value,
+    invertido: Number(document.getElementById("invInvertido").value),
+    valor_actual: Number(document.getElementById("invCantidad").value),
+    fecha_compra: document.getElementById("invFecha").value,
+    tipo_inversion: document.getElementById("invTipo").value,
+    tasa_cerrada: tasaRaw !== "" ? Number(tasaRaw) : null
+  });
   e.target.reset();
+  document.getElementById("invFecha").value = new Date().toISOString().slice(0, 10);
 });
 
 document.getElementById("gastoForm").addEventListener("submit", async (e) => {
@@ -710,7 +723,7 @@ document.getElementById("exportBtn").addEventListener("click", () => {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `finanzas-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.download = "finanzas-backup-" + new Date().toISOString().slice(0, 10) + ".json";
   a.click();
   URL.revokeObjectURL(url);
 });
@@ -745,11 +758,12 @@ document.getElementById("importFile").addEventListener("change", async (e) => {
 });
 
 window.addEventListener("online", () => {
-  if (session) syncNow("Conexion recuperada, sincronizando...");
+  if (session) syncNow("Conexión recuperada, sincronizando...");
 });
 
 (async function init() {
   const today = new Date().toISOString().slice(0, 10);
+  document.getElementById("invFecha").value = today;
   document.getElementById("gastoFecha").value = today;
   document.getElementById("ingresoFecha").value = today;
   document.getElementById("dolarTipo").addEventListener("change", fetchDolar);
@@ -766,32 +780,6 @@ window.addEventListener("online", () => {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 })();
-function calcDias(fechaStr) {
-  if (!fechaStr) return 1;
-  const d0 = new Date(fechaStr + "T00:00:00");
-  const hoy = new Date();
-  const d1 = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
-  const diff = Math.floor((d1 - d0) / 86400000);
-  return diff > 0 ? diff : 1;
-}
 
-function isRentaFija(tipo) {
-  return String(tipo || "").toLowerCase().includes("bono");
-}
-
-function calcMetricas(row, capitalPorTitular) {
-  const compra = Number(row.invertido || 0);
-  const actual = getLiveValue(row);
-  const ganancia = actual - compra;
-  const dias = calcDias(row.fecha_compra);
-  const rf = isRentaFija(row.tipo_inversion);
-  const tna = rf && row.tasa_cerrada != null
-    ? Number(row.tasa_cerrada)
-    : (compra > 0 ? ((ganancia / compra) / dias) * 365 * 100 : 0);
-  const capTitular = capitalPorTitular[row.titular] || 0;
-  const porcCap = capTitular > 0 ? (compra / capTitular) * 100 : 0;
-  const tnaSobreCap = tna * (porcCap / 100);
-  return { compra, actual, ganancia, dias, tna, porcCap, tnaSobreCap };
-}
 
 
