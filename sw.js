@@ -1,4 +1,4 @@
-const CACHE_NAME = "finanzas-pwa-v0.5";
+const CACHE_NAME = "finanzas-pwa-v0.6";
 const ASSETS = ["./", "./index.html", "./app.js", "./manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
