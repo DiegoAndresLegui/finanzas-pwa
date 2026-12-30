@@ -192,27 +192,26 @@
     <div class="card">
       <h2>Nueva inversión</h2>
       <form id="invForm">
-        <div class="grid-2">
-  <input id="invFecha" type="date" required />
-  <select id="invTipo">
-    <option value="Acciones Cedear">Acciones Cedear</option>
-    <option value="Acciones">Acciones</option>
-    <option value="Bonos">Bonos</option>
-    <option value="Fondo de inversion">Fondo de inversion</option>
-  </select>
-</div>
-<input id="invTasaCerrada" type="number" step="0.01" placeholder="TNA cerrada % (solo renta fija, opcional)" />
-
-        <input id="invActivo" placeholder="Activo (ej. CEDEAR SPY, Plazo Fijo, BTC)" required />
+        <input id="invActivo" placeholder="Activo (ej. SPY, AL30, S16F7)" required />
         <input id="invTitular" placeholder="Titular (ej. Juan, Ana, Fondo común)" required />
         <select id="invMoneda">
           <option value="ARS">ARS ($)</option>
           <option value="USD">USD (US$)</option>
         </select>
         <div class="grid-2">
-  <input id="invInvertido" type="number" step="0.01" min="0" placeholder="Invertido" required />
-  <input id="invCantidad" type="number" step="0.0001" min="0" placeholder="Cantidad comprada" required />
-</div>
+          <input id="invInvertido" type="number" step="0.01" min="0" placeholder="Invertido" required />
+          <input id="invCantidad" type="number" step="0.0001" min="0" placeholder="Cantidad comprada" required />
+        </div>
+        <div class="grid-2">
+          <input id="invFecha" type="date" required />
+          <select id="invTipo">
+            <option value="Acciones Cedear">Acciones Cedear</option>
+            <option value="Acciones">Acciones</option>
+            <option value="Bonos">Bonos</option>
+            <option value="Fondo de inversion">Fondo de inversion</option>
+          </select>
+        </div>
+        <input id="invTasaCerrada" type="number" step="0.01" placeholder="TNA cerrada % (solo renta fija, opcional)" />
         <button type="submit">Guardar inversión</button>
       </form>
     </div>
@@ -220,20 +219,28 @@
     <div class="card">
       <h2>Cartera</h2>
       <div class="chip-row" id="ownerFilters"></div>
-      <div id="invList"></div>
+      <div id="invList" style="overflow-x:auto;"></div>
+    </div>
+
+    <div class="card">
+      <h2>Tasa promedio por titular</h2>
+      <div id="ownerAvgTna"><p class="empty">Sin inversiones cargadas.</p></div>
     </div>
   </section>
 
-<div class="card">
-  <h2>Cartera</h2>
-  <div class="chip-row" id="ownerFilters"></div>
-  <div id="invList" style="overflow-x:auto;"></div>
-</div>
-
-<div class="card">
-  <h2>Tasa promedio por titular</h2>
-  <div id="ownerAvgTna"><p class="empty">Sin inversiones cargadas.</p></div>
-</div>
+  <section id="view-gastos" class="view">
+    <div class="card">
+      <div class="grid-2">
+        <div>
+          <div class="stat-label">Gastos este mes</div>
+          <div class="stat-value neg" id="gastoMes">$0</div>
+        </div>
+        <div>
+          <div class="stat-label">Gastos acumulados</div>
+          <div class="stat-value" id="gastoTotal">$0</div>
+        </div>
+      </div>
+    </div>
 
     <div class="card">
       <h2>Registrar gasto</h2>
