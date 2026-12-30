@@ -148,17 +148,39 @@
       <input type="file" id="importFile" accept="application/json" hidden />
     </div>
   </header>
-
+<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
+  <span class="stat-label" id="dolarInfo">Dólar MEP: cargando...</span>
+  <select id="dolarTipo" style="width:auto;padding:4px 8px;font-size:0.78rem;">
+    <option value="mep">MEP</option>
+    <option value="oficial">Oficial</option>
+    <option value="blue">Blue</option>
+  </select>
+</div>
   <section id="view-inversiones" class="view active">
     <div class="card">
-      <select id="resumenTitularFilter" style="margin-bottom:10px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;">
+  <span class="stat-label" id="dolarInfo">Dólar MEP: cargando...</span>
+  <select id="dolarTipo" style="width:auto;padding:4px 8px;font-size:0.78rem;">
+    <option value="mep">MEP</option>
+    <option value="oficial">Oficial</option>
+    <option value="blue">Blue</option>
+  </select>
+</div>
+
+<select id="resumenTitularFilter" style="margin-bottom:10px;">
   <option value="Todos">Todos</option>
 </select>
-      <div class="grid-2">
-        <div>
-          <div class="stat-label">Capital invertido</div>
-          <div class="stat-value" id="invCapital">$0</div>
-        </div>
+
+<div class="grid-2">
+  <div>
+    <div class="stat-label">Capital invertido (ARS)</div>
+    <div class="stat-value" id="invCapital">$0</div>
+  </div>
+  <div>
+    <div class="stat-label">Capital invertido (USD)</div>
+    <div class="stat-value" id="invCapitalUsd">US$0</div>
+  </div>
+</div>
         <div>
           <div class="stat-label">Valor actual</div>
           <div class="stat-value" id="invActual">$0</div>
