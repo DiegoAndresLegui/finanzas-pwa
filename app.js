@@ -13,6 +13,41 @@ let selectedOwner = "Todos";
 let isSyncing = false;
 const state = { inversiones: [], gastos: [], ingresos: [] };
 let dolarRate = 0;
+let marketPrices = {};
+
+async function fetchMarketPrices() {
+  const base = "https://data912.com";
+  const paths = [
+    "/live/arg_cedears",
+    "/live/arg_stocks",
+    "/live/arg_bonds",
+    "/live/arg_notes",
+    "/live/arg_corp"
+  ];
+  const next = {};
+  await Promise.allSettled(
+    paths.map(async (p) => {
+      const res = await fetch(base + p);
+      const rows = await res.json();
+      if (!Array.isArray(rows)) return;
+      rows.forEach((r) => {
+        const key = String(r.symbol || r.ticker || "").trim().toUpperCase();
+        const px = Number(r.c ?? r.px_bid ?? r.px_ask ?? r.price ?? 0);
+        if (key && px > 0) next[key] = px;
+      });
+    })
+  );
+  marketPrices = next;
+  renderInversiones();
+}
+
+function getLiveValue(row) {
+  const qty = Number(row.valor_actual || 0);
+  const ticker = String(row.activo || "").trim().toUpperCase().split(/\s+/).pop();
+  const px = marketPrices[ticker] || 0;
+  return qty * px;
+}
+
 
 async function fetchDolar() {
   const tipo = document.getElementById("dolarTipo")?.value || "mep";
@@ -460,7 +495,7 @@ const summaryRows = summaryOwner === "Todos"
   : list.filter((x) => x.titular === summaryOwner);
 
 const capital = summaryRows.reduce((acc, x) => acc + Number(x.invertido), 0);
-const actual = summaryRows.reduce((acc, x) => acc + Number(x.valor_actual), 0);
+const actual = summaryRows.reduce((acc, x) => acc + getLiveValue(x), 0);
 const diff = actual - capital;
 const pct = capital > 0 ? (diff / capital) * 100 : 0;
   const capitalUsd = dolarRate > 0 ? capital / dolarRate : 0;
@@ -513,24 +548,19 @@ document.getElementById("invCapitalUsd").textContent = fmt(capitalUsd, "USD");
   });
 
   const listEl = document.getElementById("invList");
-  listEl.innerHTML = filtered.length
-    ? filtered.map((x) => {
-        const gan = Number(x.valor_actual) - Number(x.invertido);
-        return `
-          <div class="item">
-            <div>
-              <strong>${escapeHtml(x.activo)}</strong>
-              <div class="item-meta">Titular: ${escapeHtml(x.titular)} · ${escapeHtml(x.moneda)}</div>
-            </div>
-            <div class="item-right">
-              <div><strong>${fmt(x.valor_actual, x.moneda)}</strong></div>
-              <div class="item-meta ${gan >= 0 ? "pos" : "neg"}">${gan >= 0 ? "+" : ""}${fmt(gan, x.moneda)}</div>
-              <button type="button" class="del-btn" data-store="inversiones" data-id="${escapeHtml(x.id)}">Eliminar</button>
-            </div>
-          </div>
-        `;
-      }).join("")
-    : `<p class="empty">No hay inversiones para mostrar.</p>`;
+listEl.innerHTML = filtered.length
+  ? filtered.map((x) => `
+      <div class="item">
+        <div>
+          <strong>${escapeHtml(x.activo)}</strong>
+          <div class="item-meta">Titular: ${escapeHtml(x.titular)} · ${escapeHtml(x.moneda)} · Cant: ${Number(x.valor_actual)}</div>
+        </div>
+        <div class="item-right">
+          <button type="button" class="del-btn" data-store="inversiones" data-id="${escapeHtml(x.id)}">Eliminar</button>
+        </div>
+      </div>
+    `).join("")
+  : `<p class="empty">No hay inversiones para mostrar.</p>`;
 }
 
 function currentMonthPrefix() {
@@ -596,7 +626,7 @@ document.getElementById("invForm").addEventListener("submit", async (e) => {
     titular: document.getElementById("invTitular").value.trim(),
     moneda: document.getElementById("invMoneda").value,
     invertido: Number(document.getElementById("invInvertido").value),
-    valor_actual: Number(document.getElementById("invValor").value)
+    valor_actual: Number(document.getElementById("invCantidad").value)
   });
   e.target.reset();
 });
@@ -672,11 +702,12 @@ window.addEventListener("online", () => {
   const today = new Date().toISOString().slice(0, 10);
   document.getElementById("gastoFecha").value = today;
   document.getElementById("ingresoFecha").value = today;
+  document.getElementById("dolarTipo").addEventListener("change", fetchDolar);
   session = loadSession();
   db = await openDB();
   await reloadLocalAndRender();
-  document.getElementById("dolarTipo").addEventListener("change", fetchDolar);
-fetchDolar();
+  fetchDolar();
+  fetchMarketPrices();
   await updateAuthUI();
   if (session && navigator.onLine) {
     await syncNow();
@@ -685,4 +716,5 @@ fetchDolar();
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 })();
+
 
