@@ -1,5 +1,5 @@
-const SUPABASE_URL = "https://supabase.co";
-const PUBLISHABLE_KEY = "sb_publishable_TU_CLAVE";
+const SUPABASE_URL = "https://rtfdfdpitkkuwejzaowr.supabase.co";
+const PUBLISHABLE_KEY = "sb_publishable_SVi_T8aSQ9nRz8Rj0Hbfuw_ddZTefGl";
 
 const DB_NAME = "finanzas_pwa_db";
 const DB_VERSION = 2;
