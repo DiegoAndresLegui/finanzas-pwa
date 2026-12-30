@@ -427,12 +427,26 @@ function renderInversiones() {
   const filtered = selectedOwner === "Todos"
     ? list
     : list.filter((x) => x.titular === selectedOwner);
+const summarySelect = document.getElementById("resumenTitularFilter");
+const prevSummaryOwner = summarySelect.value || "Todos";
+const summaryOwner = owners.includes(prevSummaryOwner) ? prevSummaryOwner : "Todos";
 
-  const capital = filtered.reduce((acc, x) => acc + Number(x.invertido), 0);
-  const actual = filtered.reduce((acc, x) => acc + Number(x.valor_actual), 0);
-  const diff = actual - capital;
-  const pct = capital > 0 ? (diff / capital) * 100 : 0;
+summarySelect.innerHTML = owners
+  .map((o) => `<option value="${escapeHtml(o)}">${escapeHtml(o)}</option>`)
+  .join("");
+summarySelect.value = summaryOwner;
+summarySelect.onchange = () => renderInversiones();
 
+const summaryRows = summaryOwner === "Todos"
+  ? list
+  : list.filter((x) => x.titular === summaryOwner);
+
+const capital = summaryRows.reduce((acc, x) => acc + Number(x.invertido), 0);
+const actual = summaryRows.reduce((acc, x) => acc + Number(x.valor_actual), 0);
+const diff = actual - capital;
+const pct = capital > 0 ? (diff / capital) * 100 : 0;
+
+  
   document.getElementById("invCapital").textContent = fmt(capital);
   document.getElementById("invActual").textContent = fmt(actual);
   const resEl = document.getElementById("invResultado");
