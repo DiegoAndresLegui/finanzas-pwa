@@ -6,6 +6,8 @@ const DB_VERSION = 2;
 const STORES = ["inversiones", "gastos", "ingresos"];
 const OUTBOX_STORE = "outbox";
 const SESSION_KEY = "finanzas_supabase_session";
+const SNAPSHOTS_KEY = "finanzas_snapshots_diarios";
+const FIJO_PREFIX = "FIJO|";
 
 let db;
 let session = null;
@@ -14,6 +16,7 @@ let showHistorico = false;
 let isSyncing = false;
 let dolarRate = 0;
 let marketPrices = {};
+let dailySnapshots = [];
 const state = { inversiones: [], gastos: [], ingresos: [] };
 
 const titles = {
@@ -274,10 +277,13 @@ async function fetchMarketPrices() {
   renderInversiones();
 }
 
-
 function getLiveValue(row) {
   const qty = Number(row.valor_actual || 0);
-  const ticker = String(row.activo || "").trim().toUpperCase().split(/\s+/).pop();
+  const rawTicker = String(row.activo || "").trim().toUpperCase().split(/\s+/).pop();
+  const aliases = {
+    BP0D7: "BPOD7"
+  };
+  const ticker = aliases[rawTicker] || rawTicker;
   const px = marketPrices[ticker] || 0;
   return qty * px;
 }
@@ -298,7 +304,6 @@ function normalizeRecord(storeName, row) {
       en_historico: Boolean(row.en_historico),
       fecha_cierre: row.fecha_cierre || null,
       valor_cierre: row.valor_cierre != null && row.valor_cierre !== "" ? Number(row.valor_cierre) : null
-
     };
   }
   return {
@@ -497,11 +502,15 @@ async function removeRecord(storeName, id) {
   }
 }
 
-function calcDias(fechaStr) {
+function calcDias(fechaStr, fechaFin) {
   if (!fechaStr) return 1;
   const d0 = new Date(fechaStr + "T00:00:00");
-  const hoy = new Date();
-  const d1 = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+  const d1 = fechaFin
+    ? new Date(fechaFin + "T00:00:00")
+    : (() => {
+        const hoy = new Date();
+        return new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate());
+      })();
   const diff = Math.floor((d1 - d0) / 86400000);
   return diff > 0 ? diff : 1;
 }
@@ -512,7 +521,9 @@ function isRentaFija(tipo) {
 
 function calcMetricas(row, capitalPorTitular) {
   const compra = Number(row.invertido || 0);
-  const actual = row.en_historico && row.valor_cierre != null ? Number(row.valor_cierre) : getLiveValue(row);
+  const actual = row.en_historico && row.valor_cierre != null
+    ? Number(row.valor_cierre)
+    : getLiveValue(row);
   const ganancia = actual - compra;
   const dias = calcDias(row.fecha_compra, row.fecha_cierre);
   const rf = isRentaFija(row.tipo_inversion);
@@ -523,6 +534,34 @@ function calcMetricas(row, capitalPorTitular) {
   const porcCap = capTitular > 0 ? (compra / capTitular) * 100 : 0;
   const tnaSobreCap = tna * (porcCap / 100);
   return { compra, actual, ganancia, dias, tna, porcCap, tnaSobreCap };
+}
+
+async function cerrarOperacion(id) {
+  const row = state.inversiones.find((x) => x.id === id);
+  if (!row) return;
+  const sugerido = getLiveValue(row);
+  const input = prompt(
+    "Monto final cobrado (venta o vencimiento):",
+    sugerido > 0 ? sugerido.toFixed(2) : String(row.invertido || 0)
+  );
+  if (input === null) return;
+  const valorCierre = Number(input);
+  if (Number.isNaN(valorCierre) || valorCierre < 0) return;
+
+  const updated = {
+    ...row,
+    en_historico: true,
+    fecha_cierre: new Date().toISOString().slice(0, 10),
+    valor_cierre: valorCierre
+  };
+  await idbPut("inversiones", updated);
+  await enqueueOp({ action: "upsert", table: "inversiones", payload: updated });
+  await reloadLocalAndRender();
+  if (session && navigator.onLine) {
+    await syncNow();
+  } else {
+    updateAuthUI("Cierre guardado en cola offline");
+  }
 }
 
 function renderInversiones() {
@@ -686,215 +725,6 @@ function renderInversiones() {
       : "<p class=\"empty\">Sin inversiones cargadas.</p>";
   }
 }
-
-
-function currentMonthPrefix() {
-  return new Date().toISOString().slice(0, 7);
-}
-
-function renderMovimientos(storeName, listId, mesId, totalId) {
-  const mesPrefix = currentMonthPrefix();
-  const sorted = [...state[storeName]].sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
-  const mesSum = sorted
-    .filter((x) => (x.fecha || "").startsWith(mesPrefix))
-    .reduce((acc, x) => acc + Number(x.monto), 0);
-  const totalSum = sorted.reduce((acc, x) => acc + Number(x.monto), 0);
-
-  document.getElementById(mesId).textContent = fmt(mesSum);
-  if (totalId) document.getElementById(totalId).textContent = fmt(totalSum);
-
-  const listEl = document.getElementById(listId);
-  listEl.innerHTML = sorted.length
-    ? sorted.map((x) => (
-        "<div class=\"item\">"
-        + "<div><strong>" + escapeHtml(x.descripcion) + "</strong>"
-        + "<div class=\"item-meta\">" + escapeHtml(x.categoria) + " · " + escapeHtml(x.fecha) + "</div></div>"
-        + "<div class=\"item-right\"><div><strong>" + fmt(x.monto) + "</strong></div>"
-        + "<button type=\"button\" class=\"del-btn\" data-store=\"" + storeName + "\" data-id=\"" + escapeHtml(x.id) + "\">Eliminar</button></div>"
-        + "</div>"
-      )).join("")
-    : "<p class=\"empty\">Todavía no hay registros.</p>";
-  return mesSum;
-}
-
-function renderAll() {
-  renderInversiones();
-  const gastoMes = renderMovimientos("gastos", "gastoList", "gastoMes", "gastoTotal");
-  const ingresoMes = renderMovimientos("ingresos", "ingresoList", "ingresoMes", null);
-  const balance = ingresoMes - gastoMes;
-  const balEl = document.getElementById("balanceMes");
-  balEl.textContent = (balance >= 0 ? "+" : "") + fmt(balance);
-  balEl.className = "stat-value " + (balance >= 0 ? "pos" : "neg");
-
-  document.querySelectorAll(".del-btn").forEach((btn) => {
-    btn.addEventListener("click", () => removeRecord(btn.dataset.store, btn.dataset.id));
-  });
-
-  document.querySelectorAll(".hist-btn").forEach((btn) => {
-    btn.addEventListener("click", () => cerrarOperacion(btn.dataset.id));
-  });
-}
-
-
-document.getElementById("invForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const tasaRaw = document.getElementById("invTasaCerrada").value;
-  await createRecord("inversiones", {
-    activo: document.getElementById("invActivo").value.trim(),
-    titular: document.getElementById("invTitular").value.trim(),
-    moneda: document.getElementById("invMoneda").value,
-    invertido: Number(document.getElementById("invInvertido").value),
-    valor_actual: Number(document.getElementById("invCantidad").value),
-    fecha_compra: document.getElementById("invFecha").value,
-    tipo_inversion: document.getElementById("invTipo").value,
-    tasa_cerrada: tasaRaw !== "" ? Number(tasaRaw) : null
-  });
-  e.target.reset();
-  document.getElementById("invFecha").value = new Date().toISOString().slice(0, 10);
-});
-
-document.getElementById("gastoForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  await createRecord("gastos", {
-    descripcion: document.getElementById("gastoDesc").value.trim(),
-    categoria: document.getElementById("gastoCat").value.trim(),
-    monto: Number(document.getElementById("gastoMonto").value),
-    fecha: document.getElementById("gastoFecha").value
-  });
-  e.target.reset();
-  document.getElementById("gastoFecha").value = new Date().toISOString().slice(0, 10);
-});
-
-document.getElementById("ingresoForm").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  await createRecord("ingresos", {
-    descripcion: document.getElementById("ingresoDesc").value.trim(),
-    categoria: document.getElementById("ingresoCat").value.trim(),
-    monto: Number(document.getElementById("ingresoMonto").value),
-    fecha: document.getElementById("ingresoFecha").value
-  });
-  e.target.reset();
-  document.getElementById("ingresoFecha").value = new Date().toISOString().slice(0, 10);
-});
-
-document.getElementById("exportBtn").addEventListener("click", () => {
-  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "finanzas-backup-" + new Date().toISOString().slice(0, 10) + ".json";
-  a.click();
-  URL.revokeObjectURL(url);
-});
-
-document.getElementById("importBtn").addEventListener("click", () => {
-  document.getElementById("importFile").click();
-});
-
-document.getElementById("importFile").addEventListener("change", async (e) => {
-  const file = e.target.files?.[0];
-  if (!file) return;
-  const parsed = JSON.parse(await file.text());
-  for (const name of STORES) {
-    if (Array.isArray(parsed[name])) {
-      for (const item of parsed[name]) {
-        const normalized = normalizeRecord(name, {
-          ...item,
-          id: typeof item.id === "string" && item.id.includes("-") ? item.id : newUuid()
-        });
-        await idbPut(name, normalized);
-        await enqueueOp({ action: "upsert", table: name, payload: normalized });
-      }
-    }
-  }
-  e.target.value = "";
-  await reloadLocalAndRender();
-  if (session && navigator.onLine) {
-    await syncNow();
-  } else {
-    updateAuthUI("Respaldo en cola offline");
-  }
-});
-
-window.addEventListener("online", () => {
-  if (session) syncNow("Conexión recuperada, sincronizando...");
-});
-
-(async function init() {
-  const today = new Date().toISOString().slice(0, 10);
-  document.getElementById("invFecha").value = today;
-  document.getElementById("gastoFecha").value = today;
-  document.getElementById("ingresoFecha").value = today;
-  document.getElementById("dolarTipo").addEventListener("change", async () => {
-    await fetchDolar();
-    await captureDailySnapshot();
-  });
-  const chartMonedaEl = document.getElementById("chartMoneda");
-  if (chartMonedaEl) {
-    chartMonedaEl.addEventListener("change", renderEvolucionChart);
-  }
-  const resumenFilterEl = document.getElementById("resumenTitularFilter");
-  if (resumenFilterEl) {
-    resumenFilterEl.addEventListener("change", renderEvolucionChart);
-  }
-  const geminiKeyEl = document.getElementById("geminiApiKey");
-  if (geminiKeyEl) {
-    geminiKeyEl.value = loadGeminiKey();
-    geminiKeyEl.addEventListener("change", () => saveGeminiKey(geminiKeyEl.value));
-  }
-  const geminiBtnEl = document.getElementById("geminiEvalBtn");
-  if (geminiBtnEl) {
-    geminiBtnEl.addEventListener("click", evaluarCarteraConGemini);
-  }
-  session = loadSession();
-  db = await openDB();
-  dailySnapshots = loadSnapshotsLocal();
-  await reloadLocalAndRender();
-  renderEvolucionChart();
-  await Promise.all([fetchDolar(), fetchMarketPrices()]);
-  await updateAuthUI();
-  if (session && navigator.onLine) {
-    await syncNow();
-    await fetchSnapshotsRemote();
-  }
-  await captureDailySnapshot();
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
-  }
-})();
-
-
-async function cerrarOperacion(id) {
-  const row = state.inversiones.find((x) => x.id === id);
-  if (!row) return;
-  const sugerido = getLiveValue(row);
-  const input = prompt(
-    "Monto final cobrado (venta o vencimiento):",
-    sugerido > 0 ? sugerido.toFixed(2) : String(row.invertido || 0)
-  );
-  if (input === null) return;
-  const valorCierre = Number(input);
-  if (Number.isNaN(valorCierre) || valorCierre < 0) return;
-
-  const updated = {
-    ...row,
-    en_historico: true,
-    fecha_cierre: new Date().toISOString().slice(0, 10),
-    valor_cierre: valorCierre
-  };
-  await idbPut("inversiones", updated);
-  await enqueueOp({ action: "upsert", table: "inversiones", payload: updated });
-  await reloadLocalAndRender();
-  if (session && navigator.onLine) {
-    await syncNow();
-  } else {
-    updateAuthUI("Cierre guardado en cola offline");
-  }
-}
-
-const SNAPSHOTS_KEY = "finanzas_snapshots_diarios";
-let dailySnapshots = [];
-
 function loadSnapshotsLocal() {
   try {
     const raw = localStorage.getItem(SNAPSHOTS_KEY);
@@ -1039,25 +869,6 @@ function renderEvolucionChart() {
     + "<span>" + escapeHtml(first.fecha) + " · " + fmt(first.val, moneda) + "</span>"
     + "<span>" + escapeHtml(last.fecha) + "</span></div>";
 }
-const GEMINI_KEY_STORAGE = "finanzas_gemini_api_key";
-const GEMINI_MODEL = "gemini-4-hydrogen";
-
-function loadGeminiKey() {
-  try {
-    return localStorage.getItem(GEMINI_KEY_STORAGE) || "";
-  } catch {
-    return "";
-  }
-}
-
-function saveGeminiKey(val) {
-  const clean = String(val || "").trim();
-  if (clean) {
-    localStorage.setItem(GEMINI_KEY_STORAGE, clean);
-  } else {
-    localStorage.removeItem(GEMINI_KEY_STORAGE);
-  }
-}
 
 function buildPortfolioSummaryForAI() {
   const activas = state.inversiones.filter((x) => !x.en_historico);
@@ -1094,6 +905,7 @@ function buildPortfolioSummaryForAI() {
     posiciones: detalle
   };
 }
+
 async function evaluarCarteraConGemini() {
   const outEl = document.getElementById("geminiResult");
   if (!session || !navigator.onLine) {
@@ -1142,11 +954,343 @@ async function evaluarCarteraConGemini() {
     if (outEl) outEl.innerHTML = "<p class=\"empty\">No se pudo conectar con la función: " + escapeHtml(err.message) + "</p>";
   }
 }
+
+function currentMonthPrefix() {
+  return new Date().toISOString().slice(0, 7);
+}
+
+function isFijoRow(row) {
+  return String(row?.categoria || "").startsWith(FIJO_PREFIX);
+}
+
+function parseFijoMeta(row) {
+  const parts = String(row?.categoria || "").split("|");
+  return {
+    medio: parts[1] || "Efectivo",
+    pagado: parts[2] === "1",
+    periodo: parts[3] || String(row?.fecha || "").slice(0, 7)
+  };
+}
+
+function buildFijoCategoria(medio, pagado, periodo) {
+  return FIJO_PREFIX + medio + "|" + (pagado ? "1" : "0") + "|" + periodo;
+}
+
+function getLastThreePeriods(refPeriod) {
+  const [yStr, mStr] = refPeriod.split("-");
+  const base = new Date(Number(yStr), Number(mStr) - 1, 1);
+  const out = [];
+  for (let i = 1; i <= 3; i++) {
+    const d = new Date(base.getFullYear(), base.getMonth() - i, 1);
+    const ym = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+    out.push(ym);
+  }
+  return out;
+}
+
+async function saveOrUpdateFijoMes(concepto, valor, vencimiento, medio, pagado) {
+  const periodo = String(vencimiento || new Date().toISOString().slice(0, 10)).slice(0, 7);
+  const existing = state.gastos.find(
+    (x) => isFijoRow(x)
+      && x.descripcion.trim().toLowerCase() === concepto.trim().toLowerCase()
+      && parseFijoMeta(x).periodo === periodo
+  );
+
+  const payload = {
+    id: existing ? existing.id : newUuid(),
+    hogar_id: session?.hogar_id || null,
+    descripcion: existing ? existing.descripcion : concepto.trim(),
+    categoria: buildFijoCategoria(medio, pagado, periodo),
+    monto: Number(valor),
+    fecha: vencimiento
+  };
+
+  await idbPut("gastos", payload);
+  await enqueueOp({ action: "upsert", table: "gastos", payload });
+  await reloadLocalAndRender();
+  if (session && navigator.onLine) {
+    await syncNow();
+  } else {
+    updateAuthUI("Vencimiento guardado en cola offline");
+  }
+}
+
+async function toggleFijoPagado(conceptoKey) {
+  const mesActual = currentMonthPrefix();
+  const rowsConcepto = state.gastos
+    .filter((x) => isFijoRow(x) && x.descripcion.trim().toLowerCase() === conceptoKey)
+    .sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
+  if (!rowsConcepto.length) return;
+
+  const actualRow = rowsConcepto.find((x) => parseFijoMeta(x).periodo === mesActual);
+  if (actualRow) {
+    const meta = parseFijoMeta(actualRow);
+    await saveOrUpdateFijoMes(
+      actualRow.descripcion,
+      actualRow.monto,
+      actualRow.fecha,
+      meta.medio,
+      !meta.pagado
+    );
+    return;
+  }
+
+  const lastRow = rowsConcepto[0];
+  const lastMeta = parseFijoMeta(lastRow);
+  const day = String(lastRow.fecha || "").slice(8, 10) || "10";
+  const newDue = mesActual + "-" + day;
+  await saveOrUpdateFijoMes(lastRow.descripcion, lastRow.monto, newDue, lastMeta.medio, true);
+}
+
+function renderFijos() {
+  const box = document.getElementById("fijosList");
+  if (!box) return;
+
+  const mesActual = currentMonthPrefix();
+  const prevPeriods = getLastThreePeriods(mesActual);
+  const fixedRows = state.gastos.filter((x) => isFijoRow(x));
+
+  const groups = new Map();
+  fixedRows.forEach((row) => {
+    const key = row.descripcion.trim().toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  });
+
+  if (!groups.size) {
+    box.innerHTML = "<p class=\"empty\">Todavía no cargaste cosas a pagar.</p>";
+    return;
+  }
+
+  const html = [];
+  for (const [key, rows] of groups.entries()) {
+    rows.sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
+    const currentRow = rows.find((r) => parseFijoMeta(r).periodo === mesActual);
+    const refRow = currentRow || rows[0];
+    const refMeta = parseFijoMeta(refRow);
+    const pagado = currentRow ? refMeta.pagado : false;
+    const dueLabel = currentRow
+      ? currentRow.fecha
+      : (mesActual + "-" + (String(refRow.fecha || "").slice(8, 10) || "10"));
+    const dotColor = pagado ? "#34d399" : "#f87171";
+
+    const histText = prevPeriods.map((p) => {
+      const match = rows.find((r) => parseFijoMeta(r).periodo === p);
+      return p + ": " + (match ? fmt(match.monto) : "—");
+    }).join(" · ");
+
+    html.push(
+      "<div class=\"item\" style=\"align-items:flex-start;\">"
+      + "<div style=\"display:flex;gap:10px;align-items:flex-start;\">"
+      + "<button type=\"button\" class=\"fijo-check-btn\" data-key=\"" + escapeHtml(key) + "\" "
+      + "aria-label=\"Cambiar estado de pago\" "
+      + "style=\"width:24px;height:24px;min-width:24px;border-radius:6px;border:2px solid " + dotColor + ";"
+      + "background:" + (pagado ? dotColor : "rgba(248,113,113,0.18)") + ";color:#082f49;font-weight:700;"
+      + "cursor:pointer;padding:0;margin-top:2px;\">" + (pagado ? "✓" : "") + "</button>"
+      + "<div>"
+      + "<strong>" + escapeHtml(refRow.descripcion) + "</strong>"
+      + "<div class=\"item-meta\">Vence: " + escapeHtml(dueLabel) + " · " + escapeHtml(refMeta.medio)
+      + " · " + (pagado ? "Pagado" : "Pendiente") + "</div>"
+      + "<div class=\"item-meta\">Últimos 3: " + escapeHtml(histText) + "</div>"
+      + "</div></div>"
+      + "<div class=\"item-right\">"
+      + "<div><strong>" + fmt(refRow.monto) + "</strong></div>"
+      + "<button type=\"button\" class=\"del-btn fijo-edit-btn\" data-key=\"" + escapeHtml(key) + "\">Actualizar</button>"
+      + "</div></div>"
+    );
+  }
+
+  box.innerHTML = html.join("");
+
+  box.querySelectorAll(".fijo-check-btn").forEach((btn) => {
+    btn.addEventListener("click", () => toggleFijoPagado(btn.dataset.key));
+  });
+
+  box.querySelectorAll(".fijo-edit-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const rows = groups.get(btn.dataset.key) || [];
+      if (!rows.length) return;
+      const latest = rows[0];
+      const latestMeta = parseFijoMeta(latest);
+      document.getElementById("fijoConcepto").value = latest.descripcion;
+      document.getElementById("fijoValor").value = latest.monto;
+      document.getElementById("fijoVencimiento").value = mesActual + "-" + (String(latest.fecha || "").slice(8, 10) || "10");
+      document.getElementById("fijoMedioPago").value = latestMeta.medio;
+    });
+  });
+}
+
+function renderMovimientos(storeName, listId, mesId, totalId) {
+  const mesPrefix = currentMonthPrefix();
+  const source = storeName === "gastos"
+    ? state.gastos.filter((x) => !isFijoRow(x))
+    : state[storeName];
+  const sorted = [...source].sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
+
+  const mesSumAll = state[storeName]
+    .filter((x) => (x.fecha || "").startsWith(mesPrefix))
+    .reduce((acc, x) => acc + Number(x.monto), 0);
+  const totalSumAll = state[storeName].reduce((acc, x) => acc + Number(x.monto), 0);
+
+  document.getElementById(mesId).textContent = fmt(mesSumAll);
+  if (totalId) document.getElementById(totalId).textContent = fmt(totalSumAll);
+
+  const listEl = document.getElementById(listId);
+  listEl.innerHTML = sorted.length
+    ? sorted.map((x) => (
+        "<div class=\"item\">"
+        + "<div><strong>" + escapeHtml(x.descripcion) + "</strong>"
+        + "<div class=\"item-meta\">" + escapeHtml(x.categoria) + " · " + escapeHtml(x.fecha) + "</div></div>"
+        + "<div class=\"item-right\"><div><strong>" + fmt(x.monto) + "</strong></div>"
+        + "<button type=\"button\" class=\"del-btn\" data-store=\"" + storeName + "\" data-id=\"" + escapeHtml(x.id) + "\">Eliminar</button></div>"
+        + "</div>"
+      )).join("")
+    : "<p class=\"empty\">Todavía no hay registros.</p>";
+  return mesSumAll;
+}
+
+function renderAll() {
+  renderInversiones();
+  renderFijos();
+  const gastoMes = renderMovimientos("gastos", "gastoList", "gastoMes", "gastoTotal");
+  const ingresoMes = renderMovimientos("ingresos", "ingresoList", "ingresoMes", null);
+  const balance = ingresoMes - gastoMes;
+  const balEl = document.getElementById("balanceMes");
+  balEl.textContent = (balance >= 0 ? "+" : "") + fmt(balance);
+  balEl.className = "stat-value " + (balance >= 0 ? "pos" : "neg");
+
+  document.querySelectorAll(".del-btn[data-store]").forEach((btn) => {
+    btn.addEventListener("click", () => removeRecord(btn.dataset.store, btn.dataset.id));
+  });
+
+  document.querySelectorAll(".hist-btn").forEach((btn) => {
+    btn.addEventListener("click", () => cerrarOperacion(btn.dataset.id));
+  });
+}
+
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.tab;
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + tab));
+    document.getElementById("pageTitle").textContent = titles[tab];
+  });
+});
+
+document.getElementById("invForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const tasaRaw = document.getElementById("invTasaCerrada").value;
+  await createRecord("inversiones", {
+    activo: document.getElementById("invActivo").value.trim(),
+    titular: document.getElementById("invTitular").value.trim(),
+    moneda: document.getElementById("invMoneda").value,
+    invertido: Number(document.getElementById("invInvertido").value),
+    valor_actual: Number(document.getElementById("invCantidad").value),
+    fecha_compra: document.getElementById("invFecha").value,
+    tipo_inversion: document.getElementById("invTipo").value,
+    tasa_cerrada: tasaRaw !== "" ? Number(tasaRaw) : null
+  });
+  e.target.reset();
+  document.getElementById("invFecha").value = new Date().toISOString().slice(0, 10);
+});
+
+const fijoFormEl = document.getElementById("fijoForm");
+if (fijoFormEl) {
+  fijoFormEl.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const concepto = document.getElementById("fijoConcepto").value.trim();
+    const valor = Number(document.getElementById("fijoValor").value);
+    const vencimiento = document.getElementById("fijoVencimiento").value;
+    const medio = document.getElementById("fijoMedioPago").value;
+    const periodo = String(vencimiento || "").slice(0, 7);
+    const existing = state.gastos.find(
+      (x) => isFijoRow(x)
+        && x.descripcion.trim().toLowerCase() === concepto.toLowerCase()
+        && parseFijoMeta(x).periodo === periodo
+    );
+    const keepPagado = existing ? parseFijoMeta(existing).pagado : false;
+    await saveOrUpdateFijoMes(concepto, valor, vencimiento, medio, keepPagado);
+    e.target.reset();
+    document.getElementById("fijoVencimiento").value = new Date().toISOString().slice(0, 10);
+  });
+}
+
+document.getElementById("gastoForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const medio = document.getElementById("gastoMedioPago").value;
+  const tipo = document.getElementById("gastoTipo").value;
+  await createRecord("gastos", {
+    descripcion: document.getElementById("gastoDesc").value.trim(),
+    categoria: medio + " · " + tipo,
+    monto: Number(document.getElementById("gastoMonto").value),
+    fecha: document.getElementById("gastoFecha").value
+  });
+  e.target.reset();
+  document.getElementById("gastoFecha").value = new Date().toISOString().slice(0, 10);
+});
+
+document.getElementById("ingresoForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await createRecord("ingresos", {
+    descripcion: document.getElementById("ingresoDesc").value.trim(),
+    categoria: document.getElementById("ingresoCat").value.trim(),
+    monto: Number(document.getElementById("ingresoMonto").value),
+    fecha: document.getElementById("ingresoFecha").value
+  });
+  e.target.reset();
+  document.getElementById("ingresoFecha").value = new Date().toISOString().slice(0, 10);
+});
+
+document.getElementById("exportBtn").addEventListener("click", () => {
+  const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "finanzas-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+document.getElementById("importBtn").addEventListener("click", () => {
+  document.getElementById("importFile").click();
+});
+
+document.getElementById("importFile").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const parsed = JSON.parse(await file.text());
+  for (const name of STORES) {
+    if (Array.isArray(parsed[name])) {
+      for (const item of parsed[name]) {
+        const normalized = normalizeRecord(name, {
+          ...item,
+          id: typeof item.id === "string" && item.id.includes("-") ? item.id : newUuid()
+        });
+        await idbPut(name, normalized);
+        await enqueueOp({ action: "upsert", table: name, payload: normalized });
+      }
+    }
+  }
+  e.target.value = "";
+  await reloadLocalAndRender();
+  if (session && navigator.onLine) {
+    await syncNow();
+  } else {
+    updateAuthUI("Respaldo en cola offline");
+  }
+});
+
+window.addEventListener("online", () => {
+  if (session) syncNow("Conexión recuperada, sincronizando...");
+});
+
 (async function init() {
   const today = new Date().toISOString().slice(0, 10);
   document.getElementById("invFecha").value = today;
   document.getElementById("gastoFecha").value = today;
   document.getElementById("ingresoFecha").value = today;
+  const fijoVencEl = document.getElementById("fijoVencimiento");
+  if (fijoVencEl) fijoVencEl.value = today;
   document.getElementById("dolarTipo").addEventListener("change", async () => {
     await fetchDolar();
     await captureDailySnapshot();
