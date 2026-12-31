@@ -217,12 +217,10 @@
     </div>
 
     <div class="card">
-      <h2>Cartera</h2>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
-  <h2 style="margin:0;" id="carteraTitle">Cartera</h2>
-  <button type="button" class="btn-small" id="toggleHistoricoBtn">Ver históricos (0)</button>
-</div>
-
+        <h2 style="margin:0;" id="carteraTitle">Cartera</h2>
+        <button type="button" class="btn-small" id="toggleHistoricoBtn">Ver históricos (0)</button>
+      </div>
       <div class="chip-row" id="ownerFilters"></div>
       <div id="invList" style="overflow-x:auto;"></div>
     </div>
@@ -230,6 +228,17 @@
     <div class="card">
       <h2>Tasa promedio por titular</h2>
       <div id="ownerAvgTna"><p class="empty">Sin inversiones cargadas.</p></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h2 style="margin:0;">Evolución diaria</h2>
+        <select id="chartMoneda" style="width:auto;padding:4px 8px;font-size:0.78rem;">
+          <option value="ARS">ARS ($)</option>
+          <option value="USD">USD (US$)</option>
+        </select>
+      </div>
+      <div id="evolucionChart"><p class="empty">Sin fotos diarias todavía.</p></div>
     </div>
   </section>
 
@@ -246,16 +255,7 @@
         </div>
       </div>
     </div>
-<div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
-    <h2 style="margin:0;">Evolución diaria</h2>
-    <select id="chartMoneda" style="width:auto;padding:4px 8px;font-size:0.78rem;">
-      <option value="ARS">ARS ($)</option>
-      <option value="USD">USD (US$)</option>
-    </select>
-  </div>
-  <div id="evolucionChart"><p class="empty">Sin fotos diarias todavía.</p></div>
-</div>
+
     <div class="card">
       <h2>Registrar gasto</h2>
       <form id="gastoForm">
