@@ -837,6 +837,15 @@ window.addEventListener("online", () => {
   if (resumenFilterEl) {
     resumenFilterEl.addEventListener("change", renderEvolucionChart);
   }
+  const geminiKeyEl = document.getElementById("geminiApiKey");
+  if (geminiKeyEl) {
+    geminiKeyEl.value = loadGeminiKey();
+    geminiKeyEl.addEventListener("change", () => saveGeminiKey(geminiKeyEl.value));
+  }
+  const geminiBtnEl = document.getElementById("geminiEvalBtn");
+  if (geminiBtnEl) {
+    geminiBtnEl.addEventListener("click", evaluarCarteraConGemini);
+  }
   session = loadSession();
   db = await openDB();
   dailySnapshots = loadSnapshotsLocal();
@@ -853,6 +862,7 @@ window.addEventListener("online", () => {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 })();
+
 
 async function cerrarOperacion(id) {
   const row = state.inversiones.find((x) => x.id === id);
@@ -1028,6 +1038,128 @@ function renderEvolucionChart() {
     + "<div style=\"display:flex;justify-content:space-between;font-size:0.72rem;color:#94a3b8;margin-top:4px;\">"
     + "<span>" + escapeHtml(first.fecha) + " · " + fmt(first.val, moneda) + "</span>"
     + "<span>" + escapeHtml(last.fecha) + "</span></div>";
+}
+const GEMINI_KEY_STORAGE = "finanzas_gemini_api_key";
+const GEMINI_MODEL = "gemini-4-hydrogen";
+
+function loadGeminiKey() {
+  try {
+    return localStorage.getItem(GEMINI_KEY_STORAGE) || "";
+  } catch {
+    return "";
+  }
+}
+
+function saveGeminiKey(val) {
+  const clean = String(val || "").trim();
+  if (clean) {
+    localStorage.setItem(GEMINI_KEY_STORAGE, clean);
+  } else {
+    localStorage.removeItem(GEMINI_KEY_STORAGE);
+  }
+}
+
+function buildPortfolioSummaryForAI() {
+  const activas = state.inversiones.filter((x) => !x.en_historico);
+  const titular = document.getElementById("resumenTitularFilter")?.value || "Todos";
+  const rows = titular === "Todos"
+    ? activas
+    : activas.filter((x) => x.titular === titular);
+
+  const capitalPorTitular = {};
+  activas.forEach((x) => {
+    capitalPorTitular[x.titular] = (capitalPorTitular[x.titular] || 0) + Number(x.invertido || 0);
+  });
+
+  const detalle = rows.map((x) => {
+    const m = calcMetricas(x, capitalPorTitular);
+    return {
+      titular: x.titular,
+      activo: x.activo,
+      tipo: x.tipo_inversion,
+      moneda: x.moneda,
+      fecha_compra: x.fecha_compra,
+      invertido: Number(m.compra.toFixed(2)),
+      valor_actual: Number(m.actual.toFixed(2)),
+      ganancia: Number(m.ganancia.toFixed(2)),
+      tna_pct: Number(m.tna.toFixed(2)),
+      peso_en_titular_pct: Number(m.porcCap.toFixed(2))
+    };
+  });
+
+  return {
+    filtro_titular: titular,
+    dolar_referencia_ars: dolarRate,
+    cantidad_posiciones: detalle.length,
+    posiciones: detalle
+  };
+}
+
+async function evaluarCarteraConGemini() {
+  const outEl = document.getElementById("geminiResult");
+  const keyInput = document.getElementById("geminiApiKey");
+  const apiKey = (keyInput?.value || loadGeminiKey()).trim();
+
+  if (!apiKey) {
+    if (outEl) outEl.innerHTML = "<p class=\"empty\">Ingresá tu API key de Gemini para consultar.</p>";
+    return;
+  }
+  saveGeminiKey(apiKey);
+
+  const resumen = buildPortfolioSummaryForAI();
+  if (!resumen.cantidad_posiciones) {
+    if (outEl) outEl.innerHTML = "<p class=\"empty\">No hay posiciones activas para evaluar en este filtro.</p>";
+    return;
+  }
+
+  if (outEl) outEl.innerHTML = "<p class=\"empty\">Analizando cartera con Gemini...</p>";
+
+  const prompt = "Sos un asistente educativo de finanzas personales en Argentina. "
+    + "Evaluá de forma objetiva y cautelosa esta cartera (no inventes precios ni prometas rendimientos). "
+    + "Devolvé en español claro: 1) Opinión general breve (concentración, monedas y mezcla renta fija/variable), "
+    + "2) Tres consejos financieros opcionales y concretos para revisar, aclarando riesgos o contrapartidas. "
+    + "Datos de la cartera en JSON: " + JSON.stringify(resumen);
+
+  try {
+    const url = "https://generativelanguage.googleapis.com"
+      + "/v1beta/models/" + GEMINI_MODEL + ":generateContent";
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: prompt }]
+          }
+        ]
+      })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      const msg = data?.error?.message || ("HTTP " + res.status);
+      if (outEl) outEl.innerHTML = "<p class=\"empty\">Error de Gemini: " + escapeHtml(msg) + "</p>";
+      return;
+    }
+
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    const text = parts.map((p) => p.text || "").join("\n").trim();
+    if (!text) {
+      if (outEl) outEl.innerHTML = "<p class=\"empty\">Gemini no devolvió texto para esta consulta.</p>";
+      return;
+    }
+
+    if (outEl) {
+      outEl.innerHTML = "<div style=\"font-size:0.86rem;line-height:1.45;white-space:pre-wrap;\">"
+        + escapeHtml(text)
+        + "</div>";
+    }
+  } catch (err) {
+    if (outEl) outEl.innerHTML = "<p class=\"empty\">No se pudo conectar con Gemini: " + escapeHtml(err.message) + "</p>";
+  }
 }
 
 
