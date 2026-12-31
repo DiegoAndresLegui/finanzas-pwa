@@ -751,3 +751,865 @@ function renderInversiones() {
       : "<p class=\"empty\">Sin inversiones cargadas.</p>";
   }
 }
+function loadSnapshotsLocal() {
+  try {
+    const raw = localStorage.getItem(SNAPSHOTS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSnapshotsLocal(rows) {
+  dailySnapshots = rows;
+  localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(rows));
+}
+
+async function fetchSnapshotsRemote() {
+  if (!session || !navigator.onLine) {
+    dailySnapshots = loadSnapshotsLocal();
+    renderEvolucionChart();
+    return;
+  }
+  const ok = await refreshSessionIfNeeded();
+  if (!ok) return;
+  const res = await fetch(
+    SUPABASE_URL + "/rest/v1/snapshots_diarios?select=*&order=fecha.asc",
+    { headers: authHeaders() }
+  );
+  if (!res.ok) return;
+  const rows = await res.json();
+  saveSnapshotsLocal(Array.isArray(rows) ? rows : []);
+  renderEvolucionChart();
+}
+
+async function captureDailySnapshot() {
+  const activas = state.inversiones.filter((x) => !x.en_historico);
+  if (!activas.length || dolarRate <= 0) return;
+
+  const fecha = getTodayLocal();
+  const titulares = ["Todos", ...new Set(activas.map((x) => x.titular))];
+  const local = loadSnapshotsLocal();
+  const nuevas = [];
+
+  for (const titular of titulares) {
+    const rows = titular === "Todos"
+      ? activas
+      : activas.filter((x) => x.titular === titular);
+    const capitalArs = rows.reduce((acc, x) => acc + Number(x.invertido || 0), 0);
+    const valorArs = rows.reduce((acc, x) => acc + getLiveValue(x), 0);
+    if (valorArs <= 0) continue;
+
+    const snap = {
+      hogar_id: session?.hogar_id || null,
+      fecha,
+      titular,
+      capital_ars: Number(capitalArs.toFixed(2)),
+      valor_ars: Number(valorArs.toFixed(2)),
+      valor_usd: Number((valorArs / dolarRate).toFixed(2)),
+      dolar_venta: Number(dolarRate.toFixed(4))
+    };
+    nuevas.push(snap);
+
+    const idx = local.findIndex((s) => s.fecha === fecha && s.titular === titular);
+    if (idx >= 0) {
+      local[idx] = snap;
+    } else {
+      local.push(snap);
+    }
+  }
+
+  local.sort((a, b) => a.fecha.localeCompare(b.fecha));
+  saveSnapshotsLocal(local);
+
+  if (session && session.hogar_id && navigator.onLine && nuevas.length) {
+    const ok = await refreshSessionIfNeeded();
+    if (ok) {
+      await fetch(
+        SUPABASE_URL + "/rest/v1/snapshots_diarios?on_conflict=hogar_id,fecha,titular",
+        {
+          method: "POST",
+          headers: authHeaders({
+            "Content-Type": "application/json",
+            Prefer: "resolution=merge-duplicates,return=minimal"
+          }),
+          body: JSON.stringify(nuevas)
+        }
+      );
+    }
+  }
+  renderEvolucionChart();
+}
+
+function renderEvolucionChart() {
+  const box = document.getElementById("evolucionChart");
+  if (!box) return;
+
+  const moneda = document.getElementById("chartMoneda")?.value || "ARS";
+  const titular = document.getElementById("resumenTitularFilter")?.value || "Todos";
+  const serie = dailySnapshots
+    .filter((s) => s.titular === titular)
+    .sort((a, b) => a.fecha.localeCompare(b.fecha));
+
+  if (!serie.length) {
+    box.innerHTML = "<p class=\"empty\">Sin fotos diarias para " + escapeHtml(titular) + ".</p>";
+    return;
+  }
+
+  const values = serie.map((s) => Number(moneda === "USD" ? s.valor_usd : s.valor_ars));
+  const minVal = Math.min(...values);
+  const maxVal = Math.max(...values);
+  const span = maxVal - minVal || 1;
+
+  const w = 320;
+  const h = 140;
+  const padX = 16;
+  const padY = 18;
+  const usableW = w - padX * 2;
+  const usableH = h - padY * 2;
+
+  const coords = serie.map((s, i) => {
+    const x = serie.length === 1 ? w / 2 : padX + (i / (serie.length - 1)) * usableW;
+    const y = padY + usableH - ((values[i] - minVal) / span) * usableH;
+    return { x, y, fecha: s.fecha, val: values[i] };
+  });
+
+  const polyline = coords.map((c) => c.x.toFixed(1) + "," + c.y.toFixed(1)).join(" ");
+  const dots = coords
+    .map((c) => "<circle cx=\"" + c.x.toFixed(1) + "\" cy=\"" + c.y.toFixed(1) + "\" r=\"3.5\" fill=\"#38bdf8\" />")
+    .join("");
+
+  const first = coords[0];
+  const last = coords[coords.length - 1];
+
+  box.innerHTML = "<div style=\"display:flex;justify-content:space-between;font-size:0.78rem;margin-bottom:6px;\">"
+    + "<span class=\"stat-label\">" + escapeHtml(titular) + " · " + serie.length + " día(s)</span>"
+    + "<strong>" + fmt(last.val, moneda) + "</strong></div>"
+    + "<svg viewBox=\"0 0 " + w + " " + h + "\" style=\"width:100%;height:auto;background:#0d1526;border-radius:10px;display:block;\">"
+    + (coords.length > 1
+        ? "<polyline fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"2.5\" points=\"" + polyline + "\" />"
+        : "")
+    + dots
+    + "</svg>"
+    + "<div style=\"display:flex;justify-content:space-between;font-size:0.72rem;color:#94a3b8;margin-top:4px;\">"
+    + "<span>" + escapeHtml(first.fecha) + " · " + fmt(first.val, moneda) + "</span>"
+    + "<span>" + escapeHtml(last.fecha) + "</span></div>";
+}
+
+function buildPortfolioSummaryForAI() {
+  const activas = state.inversiones.filter((x) => !x.en_historico);
+  const titular = document.getElementById("resumenTitularFilter")?.value || "Todos";
+  const rows = titular === "Todos"
+    ? activas
+    : activas.filter((x) => x.titular === titular);
+
+  const capitalPorTitular = {};
+  activas.forEach((x) => {
+    capitalPorTitular[x.titular] = (capitalPorTitular[x.titular] || 0) + Number(x.invertido || 0);
+  });
+
+  const detalle = rows.map((x) => {
+    const m = calcMetricas(x, capitalPorTitular);
+    return {
+      titular: x.titular,
+      activo: x.activo,
+      tipo: x.tipo_inversion,
+      moneda: x.moneda,
+      fecha_compra: x.fecha_compra,
+      invertido: Number(m.compra.toFixed(2)),
+      valor_actual: Number(m.actual.toFixed(2)),
+      ganancia: Number(m.ganancia.toFixed(2)),
+      tna_pct: Number(m.tna.toFixed(2)),
+      peso_en_titular_pct: Number(m.porcCap.toFixed(2))
+    };
+  });
+
+  return {
+    filtro_titular: titular,
+    dolar_referencia_ars: dolarRate,
+    cantidad_posiciones: detalle.length,
+    posiciones: detalle
+  };
+}
+
+async function evaluarCarteraConGemini() {
+  const outEl = document.getElementById("geminiResult");
+  if (!session || !navigator.onLine) {
+    if (outEl) outEl.innerHTML = "<p class=\"empty\">Iniciá sesión con conexión para evaluar la cartera.</p>";
+    return;
+  }
+
+  const resumen = buildPortfolioSummaryForAI();
+  if (!resumen.cantidad_posiciones) {
+    if (outEl) outEl.innerHTML = "<p class=\"empty\">No hay posiciones activas para evaluar en este filtro.</p>";
+    return;
+  }
+
+  if (outEl) outEl.innerHTML = "<p class=\"empty\">Analizando cartera con Gemini...</p>";
+
+  try {
+    const ok = await refreshSessionIfNeeded();
+    if (!ok) {
+      if (outEl) outEl.innerHTML = "<p class=\"empty\">Sesión vencida: volvé a ingresar.</p>";
+      return;
+    }
+
+    const res = await fetch(SUPABASE_URL + "/functions/v1/swift-worker", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ resumen })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (outEl) outEl.innerHTML = "<p class=\"empty\">Error: " + escapeHtml(data?.error || ("HTTP " + res.status)) + "</p>";
+      return;
+    }
+
+    const text = String(data?.text || "").trim();
+    if (!text) {
+      if (outEl) outEl.innerHTML = "<p class=\"empty\">Gemini no devolvió texto para esta consulta.</p>";
+      return;
+    }
+
+    if (outEl) {
+      outEl.innerHTML = "<div style=\"font-size:0.86rem;line-height:1.45;white-space:pre-wrap;\">"
+        + escapeHtml(text)
+        + "</div>";
+    }
+  } catch (err) {
+    if (outEl) outEl.innerHTML = "<p class=\"empty\">No se pudo conectar con la función: " + escapeHtml(err.message) + "</p>";
+  }
+}
+
+function isFijoRow(row) {
+  return String(row?.categoria || "").startsWith(FIJO_PREFIX);
+}
+
+function isCapInvRow(row) {
+  return String(row?.categoria || "").startsWith(CAP_INV_PREFIX);
+}
+
+function parseFijoMeta(row) {
+  const parts = String(row?.categoria || "").split("|");
+  return {
+    medio: parts[1] || "Efectivo",
+    pagado: parts[2] === "1",
+    periodo: parts[3] || String(row?.fecha || "").slice(0, 7)
+  };
+}
+
+function parseGastoMeta(row) {
+  const raw = String(row?.categoria || "");
+  if (isFijoRow(row)) {
+    const f = parseFijoMeta(row);
+    return { medio: f.medio, tipo: "Fijo", periodo: f.periodo };
+  }
+  const parts = raw.split("|");
+  if (parts.length >= 3) {
+    return {
+      medio: parts[0] || "Efectivo",
+      tipo: parts[1] || "Otros",
+      periodo: parts[2] || String(row?.fecha || "").slice(0, 7)
+    };
+  }
+  const legacy = raw.split("·").map((s) => s.trim());
+  return {
+    medio: legacy[0] || "Efectivo",
+    tipo: legacy[1] || "Otros",
+    periodo: String(row?.fecha || "").slice(0, 7)
+  };
+}
+
+function getGastoPeriodo(row) {
+  return parseGastoMeta(row).periodo;
+}
+
+function buildFijoCategoria(medio, pagado, periodo) {
+  return FIJO_PREFIX + medio + "|" + (pagado ? "1" : "0") + "|" + periodo;
+}
+
+function isEfectivoGasto(row) {
+  if (isFijoRow(row)) {
+    return parseFijoMeta(row).medio.toLowerCase() === "efectivo";
+  }
+  return parseGastoMeta(row).medio.toLowerCase() === "efectivo";
+}
+
+function ensureGastoPeriodoSelect() {
+  const form = document.getElementById("gastoForm");
+  if (!form) return null;
+  let sel = document.getElementById("gastoPeriodo");
+  const mesActual = currentMonthPrefix();
+  const mesSiguiente = getNextPeriod(mesActual);
+  if (!sel) {
+    sel = document.createElement("select");
+    sel.id = "gastoPeriodo";
+    const fechaInput = document.getElementById("gastoFecha");
+    const anchor = fechaInput?.parentElement || form.firstElementChild;
+    form.insertBefore(sel, anchor);
+  }
+  const prev = sel.value;
+  sel.innerHTML = "<option value=\"" + mesActual + "\">Imputar a mes actual (" + mesActual + ")</option>"
+    + "<option value=\"" + mesSiguiente + "\">Imputar a mes siguiente (" + mesSiguiente + ")</option>";
+  sel.value = prev === mesSiguiente ? mesSiguiente : mesActual;
+  return sel;
+}
+
+function ensureFijoModal() {
+  let overlay = document.getElementById("fijoModalOverlay");
+  if (overlay) return overlay;
+
+  overlay = document.createElement("div");
+  overlay.id = "fijoModalOverlay";
+  overlay.style.cssText = "position:fixed;inset:0;background:rgba(2,6,23,0.78);"
+    + "display:none;align-items:center;justify-content:center;padding:16px;z-index:1000;";
+  overlay.innerHTML = "<div class=\"card\" style=\"width:100%;max-width:420px;margin:0;\">"
+    + "<div style=\"display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;\">"
+    + "<h2 style=\"margin:0;\" id=\"fijoModalTitle\">Actualizar cosa a pagar</h2>"
+    + "<button type=\"button\" class=\"btn-small\" id=\"fijoModalClose\">Cerrar</button>"
+    + "</div>"
+    + "<form id=\"fijoModalForm\">"
+    + "<input id=\"fijoModalConcepto\" placeholder=\"Concepto (ej. Luz, Alquiler, Internet)\" required />"
+    + "<div class=\"grid-2\">"
+    + "<input id=\"fijoModalPeriodo\" type=\"month\" required />"
+    + "<input id=\"fijoModalValor\" type=\"number\" step=\"0.01\" min=\"0.01\" placeholder=\"Valor\" required />"
+    + "</div>"
+    + "<div class=\"grid-2\">"
+    + "<input id=\"fijoModalVencimiento\" type=\"date\" required />"
+    + "<select id=\"fijoModalMedio\">"
+    + "<option value=\"Efectivo\">Efectivo</option>"
+    + "<option value=\"Tarjeta\">Tarjeta</option>"
+    + "</select>"
+    + "</div>"
+    + "<button type=\"submit\">Guardar período</button>"
+    + "</form>"
+    + "</div>";
+
+  document.body.appendChild(overlay);
+
+  overlay.addEventListener("click", (e) => {
+    if (e.target === overlay) closeFijoModal();
+  });
+  document.getElementById("fijoModalClose").addEventListener("click", closeFijoModal);
+  document.getElementById("fijoModalForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const concepto = document.getElementById("fijoModalConcepto").value.trim();
+    const periodo = document.getElementById("fijoModalPeriodo").value || currentMonthPrefix();
+    const valor = Number(document.getElementById("fijoModalValor").value);
+    const vencimiento = document.getElementById("fijoModalVencimiento").value || getTodayLocal();
+    const medio = document.getElementById("fijoModalMedio").value;
+
+    const existing = state.gastos.find(
+      (x) => isFijoRow(x)
+        && x.descripcion.trim().toLowerCase() === concepto.toLowerCase()
+        && parseFijoMeta(x).periodo === periodo
+    );
+    const keepPagado = existing ? parseFijoMeta(existing).pagado : false;
+    closeFijoModal();
+    await saveOrUpdateFijoMes(concepto, periodo, valor, vencimiento, medio, keepPagado);
+  });
+
+  return overlay;
+}
+
+function openFijoModal(defaults = {}) {
+  const overlay = ensureFijoModal();
+  const periodo = defaults.periodo || currentMonthPrefix();
+  const conceptoEl = document.getElementById("fijoModalConcepto");
+  const titleEl = document.getElementById("fijoModalTitle");
+
+  conceptoEl.value = defaults.concepto || "";
+  conceptoEl.readOnly = Boolean(defaults.lockConcepto);
+  titleEl.textContent = defaults.lockConcepto
+    ? "Actualizar " + defaults.concepto
+    : "Nueva cosa a pagar";
+  document.getElementById("fijoModalPeriodo").value = periodo;
+  document.getElementById("fijoModalValor").value = defaults.valor != null ? String(defaults.valor) : "";
+  document.getElementById("fijoModalVencimiento").value = defaults.vencimiento || getTodayLocal();
+  document.getElementById("fijoModalMedio").value = defaults.medio || "Efectivo";
+
+  overlay.style.display = "flex";
+}
+
+function closeFijoModal() {
+  const overlay = document.getElementById("fijoModalOverlay");
+  if (overlay) overlay.style.display = "none";
+}
+
+async function saveOrUpdateFijoMes(concepto, periodo, valor, vencimiento, medio, pagado) {
+  const cleanPeriodo = String(periodo || currentMonthPrefix()).slice(0, 7);
+  const existing = state.gastos.find(
+    (x) => isFijoRow(x)
+      && x.descripcion.trim().toLowerCase() === concepto.trim().toLowerCase()
+      && parseFijoMeta(x).periodo === cleanPeriodo
+  );
+
+  const payload = {
+    id: existing ? existing.id : newUuid(),
+    hogar_id: session?.hogar_id || null,
+    descripcion: existing ? existing.descripcion : concepto.trim(),
+    categoria: buildFijoCategoria(medio, pagado, cleanPeriodo),
+    monto: Number(valor),
+    fecha: vencimiento
+  };
+
+  await idbPut("gastos", payload);
+  await enqueueOp({ action: "upsert", table: "gastos", payload });
+  await reloadLocalAndRender();
+  if (session && navigator.onLine) {
+    await syncNow();
+  } else {
+    updateAuthUI("Vencimiento guardado en cola offline");
+  }
+}
+
+async function toggleFijoPagado(conceptoKey) {
+  const mesActual = currentMonthPrefix();
+  const rowsConcepto = state.gastos
+    .filter((x) => isFijoRow(x) && x.descripcion.trim().toLowerCase() === conceptoKey)
+    .sort((a, b) => parseFijoMeta(b).periodo.localeCompare(parseFijoMeta(a).periodo));
+  if (!rowsConcepto.length) return;
+
+  const actualRow = rowsConcepto.find((x) => parseFijoMeta(x).periodo === mesActual);
+  if (actualRow) {
+    const meta = parseFijoMeta(actualRow);
+    await saveOrUpdateFijoMes(
+      actualRow.descripcion,
+      mesActual,
+      actualRow.monto,
+      actualRow.fecha,
+      meta.medio,
+      !meta.pagado
+    );
+    return;
+  }
+
+  const lastRow = rowsConcepto[0];
+  const lastMeta = parseFijoMeta(lastRow);
+  const day = String(lastRow.fecha || "").slice(8, 10) || "10";
+  await saveOrUpdateFijoMes(lastRow.descripcion, mesActual, lastRow.monto, mesActual + "-" + day, lastMeta.medio, true);
+}
+
+function renderFijos() {
+  const box = document.getElementById("fijosList");
+  const histBox = document.getElementById("fijosHistList");
+  if (!box) return;
+
+  const mesActual = currentMonthPrefix();
+  const mesSiguiente = getNextPeriod(mesActual);
+  const mesAnterior = getPreviousPeriod(mesActual);
+  const fixedRows = state.gastos.filter((x) => isFijoRow(x));
+
+  const groups = new Map();
+  fixedRows.forEach((row) => {
+    const key = row.descripcion.trim().toLowerCase();
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  });
+
+  if (!groups.size) {
+    box.innerHTML = "<p class=\"empty\">Todavía no cargaste cosas a pagar.</p>";
+  } else {
+    const html = [];
+    for (const [key, rows] of groups.entries()) {
+      rows.sort((a, b) => parseFijoMeta(b).periodo.localeCompare(parseFijoMeta(a).periodo));
+      const currentRow = rows.find((r) => parseFijoMeta(r).periodo === mesActual);
+      const nextRow = rows.find((r) => parseFijoMeta(r).periodo === mesSiguiente);
+      const prevRow = rows.find((r) => parseFijoMeta(r).periodo === mesAnterior);
+      const refRow = currentRow || nextRow || rows[0];
+      const refMeta = parseFijoMeta(refRow);
+      const pagado = currentRow ? refMeta.pagado : false;
+      const dueLabel = currentRow
+        ? currentRow.fecha
+        : (mesActual + "-" + (String(refRow.fecha || "").slice(8, 10) || "10"));
+      const dotColor = pagado ? "#34d399" : "#f87171";
+
+      let varLabel = "Sin base mes pasado";
+      if (currentRow && prevRow && Number(prevRow.monto) > 0) {
+        const pct = ((Number(currentRow.monto) - Number(prevRow.monto)) / Number(prevRow.monto)) * 100;
+        varLabel = "Var. vs mes pasado: " + (pct >= 0 ? "+" : "") + pct.toFixed(1) + "%";
+      } else if (!currentRow) {
+        varLabel = "Sin cargar en " + mesActual;
+      }
+
+      const nextNote = nextRow
+        ? " · Próx. (" + mesSiguiente + "): " + fmt(nextRow.monto)
+        : "";
+
+      html.push(
+        "<div class=\"item\" style=\"align-items:flex-start;\">"
+        + "<div style=\"display:flex;gap:10px;align-items:flex-start;\">"
+        + "<button type=\"button\" class=\"fijo-check-btn\" data-key=\"" + escapeHtml(key) + "\" "
+        + "aria-label=\"Cambiar estado de pago\" "
+        + "style=\"width:24px;height:24px;min-width:24px;border-radius:6px;border:2px solid " + dotColor + ";"
+        + "background:" + (pagado ? dotColor : "rgba(248,113,113,0.18)") + ";color:#082f49;font-weight:700;"
+        + "cursor:pointer;padding:0;margin-top:2px;\">" + (pagado ? "✓" : "") + "</button>"
+        + "<div>"
+        + "<strong>" + escapeHtml(refRow.descripcion) + "</strong>"
+        + "<div class=\"item-meta\">Vence: " + escapeHtml(dueLabel) + " · " + escapeHtml(refMeta.medio)
+        + " · " + (pagado ? "Pagado" : "Pendiente") + escapeHtml(nextNote) + "</div>"
+        + "<div class=\"item-meta\">" + escapeHtml(varLabel) + "</div>"
+        + "</div></div>"
+        + "<div class=\"item-right\">"
+        + "<div><strong>" + (currentRow ? fmt(currentRow.monto) : "$0,00") + "</strong></div>"
+        + "<button type=\"button\" class=\"del-btn fijo-edit-btn\" data-key=\"" + escapeHtml(key) + "\">Actualizar</button>"
+        + "</div></div>"
+      );
+    }
+
+    box.innerHTML = html.join("");
+
+    box.querySelectorAll(".fijo-check-btn").forEach((btn) => {
+      btn.addEventListener("click", () => toggleFijoPagado(btn.dataset.key));
+    });
+
+    box.querySelectorAll(".fijo-edit-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const rows = groups.get(btn.dataset.key) || [];
+        if (!rows.length) return;
+        const latest = rows[0];
+        const latestMeta = parseFijoMeta(latest);
+        const day = String(latest.fecha || "").slice(8, 10) || "10";
+        openFijoModal({
+          concepto: latest.descripcion,
+          lockConcepto: true,
+          periodo: mesSiguiente,
+          valor: latest.monto,
+          vencimiento: mesSiguiente + "-" + day,
+          medio: latestMeta.medio
+        });
+      });
+    });
+  }
+
+  if (histBox) {
+    const sortedHist = [...fixedRows].sort((a, b) => {
+      const pCmp = parseFijoMeta(b).periodo.localeCompare(parseFijoMeta(a).periodo);
+      return pCmp !== 0 ? pCmp : (b.fecha || "").localeCompare(a.fecha || "");
+    });
+    histBox.innerHTML = sortedHist.length
+      ? sortedHist.map((x) => {
+          const meta = parseFijoMeta(x);
+          return "<div class=\"item\">"
+            + "<div><strong>" + escapeHtml(x.descripcion) + "</strong>"
+            + "<div class=\"item-meta\">Período: " + escapeHtml(meta.periodo)
+            + " · Vence: " + escapeHtml(x.fecha || "")
+            + " · " + escapeHtml(meta.medio)
+            + " · " + (meta.pagado ? "Pagado" : "Pendiente") + "</div></div>"
+            + "<div class=\"item-right\"><div><strong>" + fmt(x.monto) + "</strong></div>"
+            + "<button type=\"button\" class=\"del-btn\" data-store=\"gastos\" data-id=\"" + escapeHtml(x.id) + "\">Eliminar</button></div>"
+            + "</div>";
+        }).join("")
+      : "<p class=\"empty\">Sin registros históricos todavía.</p>";
+  }
+}
+
+function renderMovimientos(storeName, listId, mesId, totalId) {
+  const mesPrefix = currentMonthPrefix();
+  const source = storeName === "gastos"
+    ? state.gastos.filter((x) => !isFijoRow(x))
+    : state.ingresos.filter((x) => !isCapInvRow(x));
+  const sorted = [...source].sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
+
+  const rowPeriod = (x) => (
+    storeName === "gastos"
+      ? getGastoPeriodo(x)
+      : String(x.fecha || "").slice(0, 7)
+  );
+
+  const allForStore = storeName === "gastos"
+    ? state.gastos
+    : state.ingresos.filter((x) => !isCapInvRow(x));
+
+  const mesRows = allForStore.filter((x) => rowPeriod(x) === mesPrefix);
+  const mesSumAll = mesRows.reduce((acc, x) => acc + Number(x.monto), 0);
+
+  const mesEl = document.getElementById(mesId);
+  if (mesEl) mesEl.textContent = fmt(mesSumAll);
+
+  if (storeName === "gastos") {
+    ensureGastoPeriodoSelect();
+    const efectivoEl = document.getElementById("gastoMesEfectivo");
+    if (efectivoEl) {
+      const mesEfectivo = mesRows
+        .filter((x) => isEfectivoGasto(x))
+        .reduce((acc, x) => acc + Number(x.monto), 0);
+      efectivoEl.textContent = fmt(mesEfectivo);
+    }
+  } else if (totalId) {
+    const totalEl = document.getElementById(totalId);
+    if (totalEl) {
+      const totalSumAll = allForStore.reduce((acc, x) => acc + Number(x.monto), 0);
+      totalEl.textContent = fmt(totalSumAll);
+    }
+  }
+
+  const listEl = document.getElementById(listId);
+  if (listEl) {
+    listEl.innerHTML = sorted.length
+      ? sorted.map((x) => {
+          const metaText = storeName === "gastos"
+            ? (() => {
+                const gm = parseGastoMeta(x);
+                return gm.medio + " · " + gm.tipo + " · Período: " + gm.periodo + " · " + (x.fecha || "");
+              })()
+            : (String(x.categoria || "") + " · " + String(x.fecha || ""));
+          return "<div class=\"item\">"
+            + "<div><strong>" + escapeHtml(x.descripcion) + "</strong>"
+            + "<div class=\"item-meta\">" + escapeHtml(metaText) + "</div></div>"
+            + "<div class=\"item-right\"><div><strong>" + fmt(x.monto) + "</strong></div>"
+            + "<button type=\"button\" class=\"del-btn\" data-store=\"" + storeName + "\" data-id=\"" + escapeHtml(x.id) + "\">Eliminar</button></div>"
+            + "</div>";
+        }).join("")
+      : "<p class=\"empty\">Todavía no hay registros.</p>";
+  }
+  return mesSumAll;
+}
+
+function renderIngresosResumen() {
+  const mesPrefix = currentMonthPrefix();
+  const anioPrefix = mesPrefix.slice(0, 4);
+
+  const ingresosReales = state.ingresos.filter((x) => !isCapInvRow(x));
+  const ingresosTotales = ingresosReales
+    .filter((x) => String(x.fecha || "").startsWith(mesPrefix))
+    .reduce((acc, x) => acc + Number(x.monto || 0), 0);
+
+  const gastosEfectivoMes = state.gastos
+    .filter((x) => getGastoPeriodo(x) === mesPrefix && isEfectivoGasto(x))
+    .reduce((acc, x) => acc + Number(x.monto || 0), 0);
+
+  const capRows = state.ingresos
+    .filter((x) => isCapInvRow(x))
+    .sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
+
+  const capMes = capRows
+    .filter((x) => String(x.fecha || "").startsWith(mesPrefix))
+    .reduce((acc, x) => acc + Number(x.monto || 0), 0);
+
+  const capAnio = capRows
+    .filter((x) => String(x.fecha || "").startsWith(anioPrefix))
+    .reduce((acc, x) => acc + Number(x.monto || 0), 0);
+
+  const capTotal = capRows.reduce((acc, x) => acc + Number(x.monto || 0), 0);
+  const disponible = ingresosTotales - gastosEfectivoMes - capMes;
+
+  const ingMesEl = document.getElementById("ingresoMes");
+  if (ingMesEl) ingMesEl.textContent = fmt(ingresosTotales);
+
+  const dispEl = document.getElementById("disponibleInversion");
+  if (dispEl) {
+    dispEl.textContent = (disponible >= 0 ? "" : "-") + fmt(Math.abs(disponible));
+    dispEl.className = "stat-value " + (disponible >= 0 ? "pos" : "neg");
+  }
+
+  const capMesEl = document.getElementById("capInvMes");
+  const capAnioEl = document.getElementById("capInvAnio");
+  const capTotalEl = document.getElementById("capInvTotal");
+  if (capMesEl) capMesEl.textContent = fmt(capMes);
+  if (capAnioEl) capAnioEl.textContent = fmt(capAnio);
+  if (capTotalEl) capTotalEl.textContent = fmt(capTotal);
+
+  const capListEl = document.getElementById("capInvList");
+  if (capListEl) {
+    capListEl.innerHTML = capRows.length
+      ? capRows.map((x) => (
+          "<div class=\"item\">"
+          + "<div><strong>" + escapeHtml(x.descripcion) + "</strong>"
+          + "<div class=\"item-meta\">Capital invertido · " + escapeHtml(x.fecha || "") + "</div></div>"
+          + "<div class=\"item-right\"><div><strong>" + fmt(x.monto) + "</strong></div>"
+          + "<button type=\"button\" class=\"del-btn\" data-store=\"ingresos\" data-id=\"" + escapeHtml(x.id) + "\">Eliminar</button></div>"
+          + "</div>"
+        )).join("")
+      : "<p class=\"empty\">Sin aportes de capital cargados.</p>";
+  }
+}
+
+function renderAll() {
+  renderInversiones();
+  renderFijos();
+  renderMovimientos("gastos", "gastoList", "gastoMes", "gastoTotal");
+  renderMovimientos("ingresos", "ingresoList", "ingresoMes", null);
+  renderIngresosResumen();
+
+  document.querySelectorAll(".del-btn[data-store]").forEach((btn) => {
+    btn.addEventListener("click", () => removeRecord(btn.dataset.store, btn.dataset.id));
+  });
+
+  document.querySelectorAll(".hist-btn").forEach((btn) => {
+    btn.addEventListener("click", () => cerrarOperacion(btn.dataset.id));
+  });
+}
+
+function bindEvents() {
+  ensureGastoPeriodoSelect();
+
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.onclick = () => {
+      const tab = btn.dataset.tab;
+      document.querySelectorAll(".tab-btn").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      document.querySelectorAll(".view").forEach((v) => {
+        v.classList.toggle("active", v.id === "view-" + tab);
+      });
+      const titleEl = document.getElementById("pageTitle");
+      if (titleEl && titles[tab]) {
+        titleEl.textContent = titles[tab];
+      }
+    };
+  });
+
+  document.getElementById("nuevoFijoBtn")?.addEventListener("click", () => {
+    openFijoModal({
+      concepto: "",
+      lockConcepto: false,
+      periodo: currentMonthPrefix(),
+      vencimiento: getTodayLocal(),
+      medio: "Efectivo"
+    });
+  });
+
+  document.getElementById("invForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const tasaRaw = document.getElementById("invTasaCerrada")?.value || "";
+    await createRecord("inversiones", {
+      activo: document.getElementById("invActivo")?.value.trim() || "",
+      titular: document.getElementById("invTitular")?.value.trim() || "",
+      moneda: document.getElementById("invMoneda")?.value || "ARS",
+      invertido: Number(document.getElementById("invInvertido")?.value || 0),
+      valor_actual: Number(document.getElementById("invCantidad")?.value || 0),
+      fecha_compra: document.getElementById("invFecha")?.value || getTodayLocal(),
+      tipo_inversion: document.getElementById("invTipo")?.value || "Acciones Cedear",
+      tasa_cerrada: tasaRaw !== "" ? Number(tasaRaw) : null
+    });
+    e.target.reset();
+    const invFechaEl = document.getElementById("invFecha");
+    if (invFechaEl) invFechaEl.value = getTodayLocal();
+  });
+
+  document.getElementById("gastoForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const medio = document.getElementById("gastoMedioPago")?.value || "Efectivo";
+    const tipo = document.getElementById("gastoTipo")?.value || "Otros";
+    const fecha = document.getElementById("gastoFecha")?.value || getTodayLocal();
+    const periodo = document.getElementById("gastoPeriodo")?.value || String(fecha).slice(0, 7);
+    await createRecord("gastos", {
+      descripcion: document.getElementById("gastoDesc")?.value.trim() || "",
+      categoria: medio + "|" + tipo + "|" + periodo,
+      monto: Number(document.getElementById("gastoMonto")?.value || 0),
+      fecha
+    });
+    e.target.reset();
+    ensureGastoPeriodoSelect();
+    const gastoFechaEl = document.getElementById("gastoFecha");
+    if (gastoFechaEl) gastoFechaEl.value = getTodayLocal();
+  });
+
+  document.getElementById("capInvForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await createRecord("ingresos", {
+      descripcion: document.getElementById("capInvDesc")?.value.trim() || "",
+      categoria: CAP_INV_PREFIX + "Capital invertido",
+      monto: Number(document.getElementById("capInvMonto")?.value || 0),
+      fecha: document.getElementById("capInvFecha")?.value || getTodayLocal()
+    });
+    e.target.reset();
+    const capInvFechaEl = document.getElementById("capInvFecha");
+    if (capInvFechaEl) capInvFechaEl.value = getTodayLocal();
+  });
+
+  document.getElementById("ingresoForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await createRecord("ingresos", {
+      descripcion: document.getElementById("ingresoDesc")?.value.trim() || "",
+      categoria: document.getElementById("ingresoCat")?.value.trim() || "",
+      monto: Number(document.getElementById("ingresoMonto")?.value || 0),
+      fecha: document.getElementById("ingresoFecha")?.value || getTodayLocal()
+    });
+    e.target.reset();
+    const ingresoFechaEl = document.getElementById("ingresoFecha");
+    if (ingresoFechaEl) ingresoFechaEl.value = getTodayLocal();
+  });
+
+  document.getElementById("exportBtn")?.addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "finanzas-backup-" + getTodayLocal() + ".json";
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  document.getElementById("importBtn")?.addEventListener("click", () => {
+    document.getElementById("importFile")?.click();
+  });
+
+  document.getElementById("importFile")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const parsed = JSON.parse(await file.text());
+    for (const name of STORES) {
+      if (Array.isArray(parsed[name])) {
+        for (const item of parsed[name]) {
+          const normalized = normalizeRecord(name, {
+            ...item,
+            id: typeof item.id === "string" && item.id.includes("-") ? item.id : newUuid()
+          });
+          await idbPut(name, normalized);
+          await enqueueOp({ action: "upsert", table: name, payload: normalized });
+        }
+      }
+    }
+    e.target.value = "";
+    await reloadLocalAndRender();
+    if (session && navigator.onLine) {
+      await syncNow();
+    } else {
+      updateAuthUI("Respaldo en cola offline");
+    }
+  });
+}
+
+window.addEventListener("online", () => {
+  if (session) syncNow("Conexión recuperada, sincronizando...");
+});
+
+(async function init() {
+  const today = getTodayLocal();
+  const invFechaEl = document.getElementById("invFecha");
+  const gastoFechaEl = document.getElementById("gastoFecha");
+  const ingresoFechaEl = document.getElementById("ingresoFecha");
+  const capInvFechaEl = document.getElementById("capInvFecha");
+  if (invFechaEl) invFechaEl.value = today;
+  if (gastoFechaEl) gastoFechaEl.value = today;
+  if (ingresoFechaEl) ingresoFechaEl.value = today;
+  if (capInvFechaEl) capInvFechaEl.value = today;
+
+  bindEvents();
+
+  document.getElementById("dolarTipo")?.addEventListener("change", async () => {
+    await fetchDolar();
+    await captureDailySnapshot();
+  });
+  document.getElementById("chartMoneda")?.addEventListener("change", renderEvolucionChart);
+  document.getElementById("resumenTitularFilter")?.addEventListener("change", renderEvolucionChart);
+  document.getElementById("geminiEvalBtn")?.addEventListener("click", evaluarCarteraConGemini);
+
+  session = loadSession();
+  db = await openDB();
+  dailySnapshots = loadSnapshotsLocal();
+  await reloadLocalAndRender();
+  renderEvolucionChart();
+  await Promise.all([fetchDolar(), fetchMarketPrices()]);
+  await updateAuthUI();
+  if (session && navigator.onLine) {
+    await syncNow();
+    await fetchSnapshotsRemote();
+  }
+  await captureDailySnapshot();
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+})();
