@@ -9,11 +9,14 @@ const SESSION_KEY = "finanzas_supabase_session";
 const SNAPSHOTS_KEY = "finanzas_snapshots_diarios";
 const FIJO_PREFIX = "FIJO|";
 const CAP_INV_PREFIX = "CAPINV|";
+const PROY_PREFIX = "PROY|";
+const PROY_LOCAL_KEY = "finanzas_proyeccion_config_v1";
 
 let db;
 let session = null;
 let selectedOwner = "Todos";
 let showHistorico = false;
+let proyShowDetalle = false;
 let isSyncing = false;
 let dolarRate = 0;
 let marketPrices = {};
@@ -23,7 +26,8 @@ const state = { inversiones: [], gastos: [], ingresos: [] };
 const titles = {
   inversiones: "Inversiones",
   gastos: "Gastos",
-  ingresos: "Ingresos"
+  ingresos: "Ingresos",
+  proyeccion: "Proyección"
 };
 
 function fmt(amount, currency = "ARS") {
@@ -72,6 +76,12 @@ function getPreviousPeriod(refPeriod) {
 function getNextPeriod(refPeriod) {
   const [yStr, mStr] = refPeriod.split("-");
   const d = new Date(Number(yStr), Number(mStr), 1);
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+}
+
+function addMonthsYm(ym, offset) {
+  const [yStr, mStr] = ym.split("-");
+  const d = new Date(Number(yStr), Number(mStr) - 1 + offset, 1);
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
 }
 
@@ -250,6 +260,7 @@ async function fetchDolar() {
     if (infoEl) infoEl.textContent = "Dólar: sin conexión";
   }
   renderInversiones();
+  renderProyeccion();
 }
 
 async function fetchMarketPrices() {
@@ -340,7 +351,6 @@ function normalizeRecord(storeName, row) {
     fecha: row.fecha
   };
 }
-
 async function enqueueOp(op) {
   await idbPut(OUTBOX_STORE, {
     ...op,
@@ -989,6 +999,10 @@ function isCapInvRow(row) {
   return String(row?.categoria || "").startsWith(CAP_INV_PREFIX);
 }
 
+function isProyRow(row) {
+  return String(row?.categoria || "").startsWith(PROY_PREFIX);
+}
+
 function parseFijoMeta(row) {
   const parts = String(row?.categoria || "").split("|");
   return {
@@ -1308,7 +1322,7 @@ function renderMovimientos(storeName, listId, mesId, totalId) {
   const mesPrefix = currentMonthPrefix();
   const source = storeName === "gastos"
     ? state.gastos.filter((x) => !isFijoRow(x))
-    : state.ingresos.filter((x) => !isCapInvRow(x));
+    : state.ingresos.filter((x) => !isCapInvRow(x) && !isProyRow(x));
   const sorted = [...source].sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
 
   const rowPeriod = (x) => (
@@ -1319,7 +1333,7 @@ function renderMovimientos(storeName, listId, mesId, totalId) {
 
   const allForStore = storeName === "gastos"
     ? state.gastos
-    : state.ingresos.filter((x) => !isCapInvRow(x));
+    : state.ingresos.filter((x) => !isCapInvRow(x) && !isProyRow(x));
 
   const mesRows = allForStore.filter((x) => rowPeriod(x) === mesPrefix);
   const mesSumAll = mesRows.reduce((acc, x) => acc + Number(x.monto), 0);
@@ -1370,7 +1384,7 @@ function renderIngresosResumen() {
   const mesPrefix = currentMonthPrefix();
   const anioPrefix = mesPrefix.slice(0, 4);
 
-  const ingresosReales = state.ingresos.filter((x) => !isCapInvRow(x));
+  const ingresosReales = state.ingresos.filter((x) => !isCapInvRow(x) && !isProyRow(x));
   const ingresosTotales = ingresosReales
     .filter((x) => String(x.fecha || "").startsWith(mesPrefix))
     .reduce((acc, x) => acc + Number(x.monto || 0), 0);
@@ -1425,12 +1439,321 @@ function renderIngresosResumen() {
   }
 }
 
+function defaultProyConfig() {
+  return {
+    inicio: "2027-01",
+    capitalInicial: 3591577,
+    tasaMensualPct: 1.67,
+    inflacionMensualPct: 1.5,
+    tramos: [
+      { id: newUuid(), desde: "2027-01", hasta: "2027-08", monto: 1800000 },
+      { id: newUuid(), desde: "2027-09", hasta: "2036-12", monto: 1300000 }
+    ],
+    eventos: [
+      { id: newUuid(), tipo: "extra", mes: "2027-06", desc: "Ahorro extra", monto: 2000000 },
+      { id: newUuid(), tipo: "extra", mes: "2027-11", desc: "Ahorro extra", monto: 2600000 },
+      { id: newUuid(), tipo: "extra", mes: "2027-12", desc: "Ahorro extra", monto: 2000000 }
+    ]
+  };
+}
+
+function loadProyConfig() {
+  const remoteRow = state.ingresos.find((x) => isProyRow(x));
+  if (remoteRow) {
+    try {
+      const parsed = JSON.parse(remoteRow.descripcion);
+      if (parsed && parsed.inicio) return { ...defaultProyConfig(), ...parsed };
+    } catch {}
+  }
+  try {
+    const raw = localStorage.getItem(PROY_LOCAL_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.inicio) return { ...defaultProyConfig(), ...parsed };
+    }
+  } catch {}
+  return defaultProyConfig();
+}
+
+async function saveProyConfig(cfg) {
+  localStorage.setItem(PROY_LOCAL_KEY, JSON.stringify(cfg));
+  const existing = state.ingresos.find((x) => isProyRow(x));
+  const payload = normalizeRecord("ingresos", {
+    id: existing ? existing.id : newUuid(),
+    hogar_id: session?.hogar_id || null,
+    descripcion: JSON.stringify(cfg),
+    categoria: PROY_PREFIX + "CONFIG",
+    monto: 0,
+    fecha: getTodayLocal()
+  });
+  await idbPut("ingresos", payload);
+  await enqueueOp({ action: "upsert", table: "ingresos", payload });
+  await reloadLocalAndRender();
+  if (session && navigator.onLine) {
+    await syncNow();
+  } else {
+    updateAuthUI("Proyección guardada en cola offline");
+  }
+}
+
+function buildProyeccionRows(cfg) {
+  const tasa = Number(cfg.tasaMensualPct || 0) / 100;
+  const infl = Number(cfg.inflacionMensualPct || 0) / 100;
+  const dolarRef = dolarRate > 0 ? dolarRate : 1;
+
+  const ahorroRealPorMes = {};
+  state.ingresos
+    .filter((x) => isCapInvRow(x))
+    .forEach((x) => {
+      const ym = String(x.fecha || "").slice(0, 7);
+      ahorroRealPorMes[ym] = (ahorroRealPorMes[ym] || 0) + Number(x.monto || 0);
+    });
+
+  const snapPorMes = {};
+  dailySnapshots
+    .filter((s) => s.titular === "Todos")
+    .sort((a, b) => a.fecha.localeCompare(b.fecha))
+    .forEach((s) => {
+      snapPorMes[String(s.fecha).slice(0, 7)] = s;
+    });
+
+  const rows = [];
+  let saldoEst = Number(cfg.capitalInicial || 0);
+  let prevCapReal = null;
+
+  for (let i = 0; i < 120; i++) {
+    const mes = addMonthsYm(cfg.inicio, i);
+    const tramo = (cfg.tramos || []).find((t) => mes >= t.desde && mes <= t.hasta);
+    const ahorroBase = i === 0 ? 0 : Number(tramo?.monto || 0);
+
+    const evsMes = (cfg.eventos || []).filter((ev) => ev.mes === mes);
+    const ahorroExtra = evsMes
+      .filter((ev) => ev.tipo === "extra")
+      .reduce((acc, ev) => acc + Number(ev.monto || 0), 0);
+    const hitosArs = evsMes
+      .filter((ev) => ev.tipo === "hito")
+      .reduce((acc, ev) => acc + Number(ev.monto || 0), 0);
+
+    const flujoNeto = ahorroBase + ahorroExtra - hitosArs;
+    const baseConFlujo = i === 0 ? saldoEst : saldoEst + flujoNeto;
+    const intEst = baseConFlujo * tasa;
+    const capMasIntEst = baseConFlujo + intEst;
+    const factorInfl = Math.pow(1 + infl, i);
+    const capRealMonedaHoy = capMasIntEst / factorInfl;
+
+    const snap = snapPorMes[mes] || null;
+    const ahorroReal = Number(ahorroRealPorMes[mes] || 0);
+    const capReal = snap ? Number(snap.valor_ars) : null;
+    const mepMes = snap && Number(snap.dolar_venta) > 0 ? Number(snap.dolar_venta) : dolarRef;
+    const intReal = capReal != null && prevCapReal != null
+      ? capReal - prevCapReal - ahorroReal
+      : null;
+    const tasaRealPct = intReal != null && prevCapReal > 0
+      ? (intReal / prevCapReal) * 100
+      : null;
+    if (capReal != null) prevCapReal = capReal;
+
+    rows.push({
+      mes,
+      ahorroBase,
+      ahorroExtra,
+      hitosArs,
+      baseConFlujo,
+      intEst,
+      capMasIntEst,
+      capRealMonedaHoy,
+      capUsd: capMasIntEst / mepMes,
+      ahorroReal,
+      capReal,
+      intReal,
+      tasaRealPct,
+      mepMes,
+      desvioCap: capReal != null ? capReal - capMasIntEst : null
+    });
+
+    saldoEst = capMasIntEst;
+  }
+  return rows;
+}
+
+function renderProyeccionChart(rows, moneda) {
+  const box = document.getElementById("proyChart");
+  if (!box || !rows.length) return;
+
+  const estVals = rows.map((r) => (moneda === "USD" ? r.capUsd : r.capMasIntEst));
+  const realPoints = rows
+    .map((r, i) => ({
+      i,
+      val: r.capReal != null ? (moneda === "USD" ? r.capReal / r.mepMes : r.capReal) : null
+    }))
+    .filter((p) => p.val != null);
+
+  const allVals = [...estVals, ...realPoints.map((p) => p.val)];
+  const minVal = Math.min(0, ...allVals);
+  const maxVal = Math.max(...allVals);
+  const span = maxVal - minVal || 1;
+
+  const w = 320;
+  const h = 148;
+  const padX = 12;
+  const padY = 14;
+  const usableW = w - padX * 2;
+  const usableH = h - padY * 2;
+
+  const toX = (idx) => padX + (idx / (rows.length - 1)) * usableW;
+  const toY = (v) => padY + usableH - ((v - minVal) / span) * usableH;
+
+  const estPoly = estVals.map((v, i) => toX(i).toFixed(1) + "," + toY(v).toFixed(1)).join(" ");
+  const realPoly = realPoints.map((p) => toX(p.i).toFixed(1) + "," + toY(p.val).toFixed(1)).join(" ");
+
+  box.innerHTML = "<svg viewBox=\"0 0 " + w + " " + h + "\" style=\"width:100%;height:auto;background:#0d1526;border-radius:10px;display:block;\">"
+    + "<polyline fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"2.2\" points=\"" + estPoly + "\" />"
+    + (realPoints.length > 1
+        ? "<polyline fill=\"none\" stroke=\"#34d399\" stroke-width=\"2.2\" points=\"" + realPoly + "\" />"
+        : "")
+    + "</svg>"
+    + "<div style=\"display:flex;justify-content:space-between;font-size:0.72rem;color:#94a3b8;margin-top:4px;\">"
+    + "<span>" + escapeHtml(rows[0].mes) + " · Estimado (celeste)</span>"
+    + "<span>Real (verde) · " + escapeHtml(rows[rows.length - 1].mes) + "</span></div>";
+}
+
+function renderProyeccion() {
+  const tablaEl = document.getElementById("proyTabla");
+  if (!tablaEl) return;
+
+  const cfg = loadProyConfig();
+  const moneda = document.getElementById("proyMoneda")?.value || "ARS";
+  const rows = buildProyeccionRows(cfg);
+
+  const inicioEl = document.getElementById("proyInicio");
+  const capEl = document.getElementById("proyCapInicial");
+  const tasaEl = document.getElementById("proyTasaMensual");
+  const inflEl = document.getElementById("proyInflacionMensual");
+  if (inicioEl && document.activeElement !== inicioEl) inicioEl.value = cfg.inicio;
+  if (capEl && document.activeElement !== capEl) capEl.value = String(cfg.capitalInicial);
+  if (tasaEl && document.activeElement !== tasaEl) tasaEl.value = String(cfg.tasaMensualPct);
+  if (inflEl && document.activeElement !== inflEl) inflEl.value = String(cfg.inflacionMensualPct);
+
+  const last = rows[rows.length - 1];
+  const mesHoy = currentMonthPrefix();
+  const rowHoy = rows.find((r) => r.mes === mesHoy) || rows[0];
+  const totalHitos = rows.reduce((acc, r) => acc + r.hitosArs, 0);
+
+  document.getElementById("proyFinalEst").textContent = moneda === "USD"
+    ? fmt(last.capUsd, "USD")
+    : fmt(last.capMasIntEst, "ARS");
+  document.getElementById("proyFinalReal").textContent = fmt(
+    moneda === "USD" ? last.capRealMonedaHoy / last.mepMes : last.capRealMonedaHoy,
+    moneda
+  );
+  const desvioEl = document.getElementById("proyDesvioActual");
+  if (rowHoy.desvioCap != null) {
+    const dv = moneda === "USD" ? rowHoy.desvioCap / rowHoy.mepMes : rowHoy.desvioCap;
+    desvioEl.textContent = (dv >= 0 ? "+" : "") + fmt(dv, moneda);
+    desvioEl.className = "stat-value " + (dv >= 0 ? "pos" : "neg");
+  } else {
+    desvioEl.textContent = "Sin foto";
+    desvioEl.className = "stat-value";
+  }
+  document.getElementById("proyTotalHitos").textContent = fmt(totalHitos, "ARS");
+
+  renderProyeccionChart(rows, moneda);
+
+  const tramosEl = document.getElementById("proyTramosList");
+  tramosEl.innerHTML = (cfg.tramos || []).length
+    ? cfg.tramos.map((t) => (
+        "<div class=\"item\">"
+        + "<div><strong>" + escapeHtml(t.desde) + " → " + escapeHtml(t.hasta) + "</strong></div>"
+        + "<div class=\"item-right\"><div><strong>" + fmt(t.monto, "ARS") + "/mes</strong></div>"
+        + "<button type=\"button\" class=\"del-btn proy-del-tramo\" data-id=\"" + escapeHtml(t.id) + "\">Eliminar</button></div>"
+        + "</div>"
+      )).join("")
+    : "<p class=\"empty\">Sin tramos cargados.</p>";
+
+  tramosEl.querySelectorAll(".proy-del-tramo").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = { ...cfg, tramos: cfg.tramos.filter((t) => t.id !== btn.dataset.id) };
+      saveProyConfig(next);
+    });
+  });
+
+  const eventosEl = document.getElementById("proyEventosList");
+  eventosEl.innerHTML = (cfg.eventos || []).length
+    ? [...cfg.eventos]
+        .sort((a, b) => a.mes.localeCompare(b.mes))
+        .map((ev) => (
+          "<div class=\"item\">"
+          + "<div><strong>" + escapeHtml(ev.desc) + "</strong>"
+          + "<div class=\"item-meta\">" + escapeHtml(ev.mes) + " · "
+          + (ev.tipo === "hito" ? "Hito (-)" : "Extra (+)") + "</div></div>"
+          + "<div class=\"item-right\"><div class=\"" + (ev.tipo === "hito" ? "neg" : "pos") + "\"><strong>"
+          + (ev.tipo === "hito" ? "-" : "+") + fmt(ev.monto, "ARS") + "</strong></div>"
+          + "<button type=\"button\" class=\"del-btn proy-del-ev\" data-id=\"" + escapeHtml(ev.id) + "\">Eliminar</button></div>"
+          + "</div>"
+        )).join("")
+    : "<p class=\"empty\">Sin hitos ni aportes extra cargados.</p>";
+
+  eventosEl.querySelectorAll(".proy-del-ev").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = { ...cfg, eventos: cfg.eventos.filter((ev) => ev.id !== btn.dataset.id) };
+      saveProyConfig(next);
+    });
+  });
+
+  const detBtn = document.getElementById("proyDetalleBtn");
+  if (detBtn) {
+    detBtn.textContent = proyShowDetalle ? "Vista compacta" : "Ver detalle";
+  }
+
+  const headExtra = proyShowDetalle
+    ? "<th style=\"text-align:right;padding:6px;\">Int. est.</th>"
+      + "<th style=\"text-align:right;padding:6px;\">Pesos hoy</th>"
+      + "<th style=\"text-align:right;padding:6px;\">MEP</th>"
+      + "<th style=\"text-align:right;padding:6px;\">Tasa real</th>"
+    : "";
+
+  const bodyHtml = rows.map((r) => {
+    const netoFlujo = r.ahorroBase + r.ahorroExtra - r.hitosArs;
+    const estVal = moneda === "USD" ? r.capUsd : r.capMasIntEst;
+    const realVal = r.capReal != null ? (moneda === "USD" ? r.capReal / r.mepMes : r.capReal) : null;
+    const desv = r.desvioCap != null ? (moneda === "USD" ? r.desvioCap / r.mepMes : r.desvioCap) : null;
+    const extraCols = proyShowDetalle
+      ? "<td style=\"text-align:right;padding:6px;\">" + fmt(r.intEst, "ARS") + "</td>"
+        + "<td style=\"text-align:right;padding:6px;\">" + fmt(r.capRealMonedaHoy, "ARS") + "</td>"
+        + "<td style=\"text-align:right;padding:6px;\">" + fmt(r.mepMes, "ARS") + "</td>"
+        + "<td style=\"text-align:right;padding:6px;\">" + (r.tasaRealPct != null ? r.tasaRealPct.toFixed(2) + "%" : "—") + "</td>"
+      : "";
+
+    return "<tr>"
+      + "<td style=\"padding:6px;\">" + escapeHtml(r.mes) + "</td>"
+      + "<td style=\"text-align:right;padding:6px;\" class=\"" + (netoFlujo < 0 ? "neg" : "") + "\">"
+      + (netoFlujo >= 0 ? "+" : "") + fmt(netoFlujo, "ARS") + "</td>"
+      + "<td style=\"text-align:right;padding:6px;\">" + fmt(estVal, moneda) + "</td>"
+      + "<td style=\"text-align:right;padding:6px;\">" + (realVal != null ? fmt(realVal, moneda) : "—") + "</td>"
+      + "<td style=\"text-align:right;padding:6px;\" class=\"" + (desv == null ? "" : (desv >= 0 ? "pos" : "neg")) + "\">"
+      + (desv != null ? (desv >= 0 ? "+" : "") + fmt(desv, moneda) : "—") + "</td>"
+      + extraCols
+      + "</tr>";
+  }).join("");
+
+  tablaEl.innerHTML = "<table style=\"width:100%;border-collapse:collapse;font-size:0.75rem;white-space:nowrap;\">"
+    + "<thead><tr>"
+    + "<th style=\"text-align:left;padding:6px;\">Mes</th>"
+    + "<th style=\"text-align:right;padding:6px;\">Ahorro/Hito</th>"
+    + "<th style=\"text-align:right;padding:6px;\">Estimado</th>"
+    + "<th style=\"text-align:right;padding:6px;\">Real</th>"
+    + "<th style=\"text-align:right;padding:6px;\">Desvío</th>"
+    + headExtra
+    + "</tr></thead><tbody>" + bodyHtml + "</tbody></table>";
+}
+
 function renderAll() {
   renderInversiones();
   renderFijos();
   renderMovimientos("gastos", "gastoList", "gastoMes", "gastoTotal");
   renderMovimientos("ingresos", "ingresoList", "ingresoMes", null);
   renderIngresosResumen();
+  renderProyeccion();
 
   document.querySelectorAll(".del-btn[data-store]").forEach((btn) => {
     btn.addEventListener("click", () => removeRecord(btn.dataset.store, btn.dataset.id));
@@ -1532,6 +1855,51 @@ function bindEvents() {
     if (ingresoFechaEl) ingresoFechaEl.value = getTodayLocal();
   });
 
+  document.getElementById("proyMoneda")?.addEventListener("change", renderProyeccion);
+  document.getElementById("proyDetalleBtn")?.addEventListener("click", () => {
+    proyShowDetalle = !proyShowDetalle;
+    renderProyeccion();
+  });
+
+  document.getElementById("proyBaseForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const cfg = loadProyConfig();
+    await saveProyConfig({
+      ...cfg,
+      inicio: document.getElementById("proyInicio")?.value || cfg.inicio,
+      capitalInicial: Number(document.getElementById("proyCapInicial")?.value || 0),
+      tasaMensualPct: Number(document.getElementById("proyTasaMensual")?.value || 0),
+      inflacionMensualPct: Number(document.getElementById("proyInflacionMensual")?.value || 0)
+    });
+  });
+
+  document.getElementById("proyTramoForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const cfg = loadProyConfig();
+    const desde = document.getElementById("proyTramoDesde")?.value || cfg.inicio;
+    const hasta = document.getElementById("proyTramoHasta")?.value || desde;
+    const monto = Number(document.getElementById("proyTramoMonto")?.value || 0);
+    await saveProyConfig({
+      ...cfg,
+      tramos: [...(cfg.tramos || []), { id: newUuid(), desde, hasta, monto }]
+    });
+    e.target.reset();
+  });
+
+  document.getElementById("proyEventoForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const cfg = loadProyConfig();
+    const desc = document.getElementById("proyEventoDesc")?.value.trim() || "";
+    const tipo = document.getElementById("proyEventoTipo")?.value || "hito";
+    const mes = document.getElementById("proyEventoMes")?.value || cfg.inicio;
+    const monto = Number(document.getElementById("proyEventoMonto")?.value || 0);
+    await saveProyConfig({
+      ...cfg,
+      eventos: [...(cfg.eventos || []), { id: newUuid(), desc, tipo, mes, monto }]
+    });
+    e.target.reset();
+  });
+
   document.getElementById("exportBtn")?.addEventListener("click", () => {
     const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -1613,3 +1981,4 @@ window.addEventListener("online", () => {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 })();
+
