@@ -242,6 +242,7 @@ async function fetchMarketPrices() {
       const rows = await res.json();
       if (!Array.isArray(rows)) continue;
 
+      const bestInFeed = {};
       rows.forEach((r) => {
         const key = String(r.symbol || r.ticker || "").trim().toUpperCase();
         if (!key || next[key] != null) return;
@@ -251,11 +252,17 @@ async function fetchMarketPrices() {
         const ask = Number(r.px_ask || 0);
         const mid = bid > 0 && ask > 0 ? (bid + ask) / 2 : 0;
         const rawPx = c > 0 ? c : (mid > 0 ? mid : (bid > 0 ? bid : ask));
+        if (rawPx <= 0) return;
 
-        if (rawPx > 0) {
-          next[key] = rawPx * f.factor;
-          meta[key] = { feed: f.path, raw: r };
+        const score = Number(r.v || 0) + Number(r.q_op || 0) * 1000 + (c > 0 ? 1 : 0);
+        if (!bestInFeed[key] || score > bestInFeed[key].score) {
+          bestInFeed[key] = { px: rawPx * f.factor, score, raw: r };
         }
+      });
+
+      Object.entries(bestInFeed).forEach(([key, entry]) => {
+        next[key] = entry.px;
+        meta[key] = { feed: f.path, raw: entry.raw };
       });
     } catch {
       continue;
