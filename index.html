@@ -254,81 +254,64 @@
   </section>
 
   <section id="view-gastos" class="view">
-    <div class="card">
-      <div class="grid-2">
-        <div>
-          <div class="stat-label">Gastos este mes</div>
-          <div class="stat-value neg" id="gastoMes">$0</div>
-        </div>
-        <div>
-          <div class="stat-label">Gastos acumulados</div>
-          <div class="stat-value" id="gastoTotal">$0</div>
-        </div>
+  <div class="card">
+    <div class="grid-2">
+      <div>
+        <div class="stat-label">Gasto mes total</div>
+        <div class="stat-value neg" id="gastoMes">$0</div>
+      </div>
+      <div>
+        <div class="stat-label">Gasto mes efectivo</div>
+        <div class="stat-value" id="gastoMesEfectivo">$0</div>
       </div>
     </div>
+  </div>
 
-    <div class="card">
-      <h2>Cosas a pagar (mensual)</h2>
-      <div id="fijosList" style="margin-bottom:12px;"></div>
-      <form id="fijoForm">
-        <input id="fijoConcepto" placeholder="Concepto fijo (ej. Luz, Alquiler, Internet)" required />
-        <div class="grid-2">
-          <input id="fijoValor" type="number" step="0.01" min="0.01" placeholder="Valor del mes" required />
-          <input id="fijoVencimiento" type="date" required />
-        </div>
-        <select id="fijoMedioPago">
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+      <h2 style="margin:0;">Cosas a pagar (mensual)</h2>
+      <button type="button" class="btn-small" id="nuevoFijoBtn">Agregar</button>
+    </div>
+    <div id="fijosList"></div>
+  </div>
+
+  <div class="card">
+    <h2>Histórico de cosas a pagar</h2>
+    <div id="fijosHistList"></div>
+  </div>
+
+  <div class="card">
+    <h2>Gastos separados</h2>
+    <form id="gastoForm">
+      <input id="gastoDesc" placeholder="Concepto (ej. Supermercado, Farmacia)" required />
+      <div class="grid-2">
+        <select id="gastoMedioPago">
           <option value="Efectivo">Efectivo</option>
           <option value="Tarjeta">Tarjeta</option>
         </select>
-        <button type="submit">Agregar / actualizar mes</button>
-      </form>
-    </div>
-
-    <div class="card">
-      <h2>Gastos separados</h2>
-      <form id="gastoForm">
-        <input id="gastoDesc" placeholder="Concepto (ej. Supermercado, Farmacia)" required />
-        <div class="grid-2">
-          <select id="gastoMedioPago">
-            <option value="Efectivo">Efectivo</option>
-            <option value="Tarjeta">Tarjeta</option>
-          </select>
-          <select id="gastoTipo">
-            <option value="Hogar">Hogar</option>
-            <option value="Comida">Comida</option>
-            <option value="Transporte">Transporte</option>
-            <option value="Salud">Salud</option>
-            <option value="Ocio">Ocio</option>
-            <option value="Otros">Otros</option>
-          </select>
-        </div>
-        <div class="grid-2">
-          <input id="gastoMonto" type="number" step="0.01" min="0.01" placeholder="Monto" required />
-          <input id="gastoFecha" type="date" required />
-        </div>
-        <button type="submit">Guardar gasto</button>
-      </form>
-    </div>
-
-    <div class="card">
-      <h2>Historial de gastos separados</h2>
-      <div id="gastoList"></div>
-    </div>
-  </section>
-
-  <section id="view-ingresos" class="view">
-    <div class="card">
-      <div class="grid-2">
-        <div>
-          <div class="stat-label">Ingresos este mes</div>
-          <div class="stat-value pos" id="ingresoMes">$0</div>
-        </div>
-        <div>
-          <div class="stat-label">Balance del mes</div>
-          <div class="stat-value" id="balanceMes">$0</div>
-        </div>
+        <select id="gastoTipo">
+          <option value="Hogar">Hogar</option>
+          <option value="Comida">Comida</option>
+          <option value="Transporte">Transporte</option>
+          <option value="Salud">Salud</option>
+          <option value="Ocio">Ocio</option>
+          <option value="Otros">Otros</option>
+        </select>
       </div>
-    </div>
+      <div class="grid-2">
+        <input id="gastoMonto" type="number" step="0.01" min="0.01" placeholder="Monto" required />
+        <input id="gastoFecha" type="date" required />
+      </div>
+      <button type="submit">Guardar gasto</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2>Historial de gastos separados</h2>
+    <div id="gastoList"></div>
+  </div>
+</section>
+
 
     <div class="card">
       <h2>Registrar ingreso</h2>
