@@ -1580,6 +1580,16 @@ function buildProyeccionRows(cfg) {
   return rows;
 }
 
+function fmtCompactAxis(val, moneda) {
+  const prefix = moneda === "USD" ? "US$" : "$";
+  const abs = Math.abs(val);
+  const sign = val < 0 ? "-" : "";
+  if (abs >= 1e9) return sign + prefix + (abs / 1e9).toFixed(1) + "B";
+  if (abs >= 1e6) return sign + prefix + (abs / 1e6).toFixed(1) + "M";
+  if (abs >= 1e3) return sign + prefix + Math.round(abs / 1e3) + "k";
+  return sign + prefix + Math.round(abs);
+}
+
 function renderProyeccionChart(rows, moneda) {
   const box = document.getElementById("proyChart");
   if (!box || !rows.length) return;
@@ -1597,28 +1607,81 @@ function renderProyeccionChart(rows, moneda) {
   const maxVal = Math.max(...allVals);
   const span = maxVal - minVal || 1;
 
-  const w = 320;
-  const h = 148;
-  const padX = 12;
-  const padY = 14;
-  const usableW = w - padX * 2;
-  const usableH = h - padY * 2;
+  const w = 360;
+  const h = 195;
+  const padL = 48;
+  const padR = 12;
+  const padT = 14;
+  const padB = 28;
+  const usableW = w - padL - padR;
+  const usableH = h - padT - padB;
+  const baseY = padT + usableH;
 
-  const toX = (idx) => padX + (idx / (rows.length - 1)) * usableW;
-  const toY = (v) => padY + usableH - ((v - minVal) / span) * usableH;
+  const toX = (idx) => (
+    rows.length === 1 ? padL + usableW / 2 : padL + (idx / (rows.length - 1)) * usableW
+  );
+  const toY = (v) => padT + usableH - ((v - minVal) / span) * usableH;
 
-  const estPoly = estVals.map((v, i) => toX(i).toFixed(1) + "," + toY(v).toFixed(1)).join(" ");
+  const yTicks = [0, 0.33, 0.67, 1].map((t) => {
+    const v = minVal + span * t;
+    const y = toY(v);
+    return "<line x1=\"" + padL + "\" y1=\"" + y.toFixed(1) + "\" x2=\"" + (w - padR) + "\" y2=\"" + y.toFixed(1) + "\" stroke=\"#1e293b\" stroke-width=\"1\" />"
+      + "<text x=\"" + (padL - 5) + "\" y=\"" + (y + 3).toFixed(1) + "\" text-anchor=\"end\" font-size=\"8.5\" fill=\"#94a3b8\">"
+      + escapeHtml(fmtCompactAxis(v, moneda)) + "</text>";
+  }).join("");
+
+  const yearIndices = [];
+  const seenYears = new Set();
+  rows.forEach((r, i) => {
+    const y = r.mes.slice(0, 4);
+    const m = r.mes.slice(5, 7);
+    if (!seenYears.has(y) && (i === 0 || m === "01")) {
+      seenYears.add(y);
+      yearIndices.push({ i, year: y });
+    }
+  });
+  const stepYears = yearIndices.length > 7 ? 2 : 1;
+  const xTicks = yearIndices
+    .filter((_, pos) => pos % stepYears === 0 || pos === yearIndices.length - 1)
+    .map((item) => {
+      const x = toX(item.i);
+      return "<line x1=\"" + x.toFixed(1) + "\" y1=\"" + padT + "\" x2=\"" + x.toFixed(1) + "\" y2=\"" + baseY + "\" stroke=\"#1e293b\" stroke-dasharray=\"2,3\" stroke-width=\"1\" />"
+        + "<text x=\"" + x.toFixed(1) + "\" y=\"" + (h - 9) + "\" text-anchor=\"middle\" font-size=\"8.5\" fill=\"#94a3b8\">"
+        + escapeHtml(item.year) + "</text>";
+    }).join("");
+
+  const estCoords = estVals.map((v, i) => toX(i).toFixed(1) + "," + toY(v).toFixed(1));
+  const estPoly = estCoords.join(" ");
+  const estArea = toX(0).toFixed(1) + "," + baseY + " " + estPoly + " " + toX(rows.length - 1).toFixed(1) + "," + baseY;
   const realPoly = realPoints.map((p) => toX(p.i).toFixed(1) + "," + toY(p.val).toFixed(1)).join(" ");
 
+  const hitoDots = rows
+    .map((r, i) => {
+      if (r.hitosArs <= 0) return "";
+      const x = toX(i);
+      const y = toY(estVals[i]);
+      return "<circle cx=\"" + x.toFixed(1) + "\" cy=\"" + y.toFixed(1) + "\" r=\"3.2\" fill=\"#fb923c\" stroke=\"#0d1526\" stroke-width=\"1\" />";
+    })
+    .join("");
+
+  const realDots = realPoints
+    .map((p) => "<circle cx=\"" + toX(p.i).toFixed(1) + "\" cy=\"" + toY(p.val).toFixed(1) + "\" r=\"2.5\" fill=\"#34d399\" />")
+    .join("");
+
   box.innerHTML = "<svg viewBox=\"0 0 " + w + " " + h + "\" style=\"width:100%;height:auto;background:#0d1526;border-radius:10px;display:block;\">"
+    + yTicks
+    + xTicks
+    + "<polygon fill=\"rgba(56,189,248,0.14)\" points=\"" + estArea + "\" />"
     + "<polyline fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"2.2\" points=\"" + estPoly + "\" />"
     + (realPoints.length > 1
         ? "<polyline fill=\"none\" stroke=\"#34d399\" stroke-width=\"2.2\" points=\"" + realPoly + "\" />"
         : "")
+    + realDots
+    + hitoDots
     + "</svg>"
-    + "<div style=\"display:flex;justify-content:space-between;font-size:0.72rem;color:#94a3b8;margin-top:4px;\">"
-    + "<span>" + escapeHtml(rows[0].mes) + " · Estimado (celeste)</span>"
-    + "<span>Real (verde) · " + escapeHtml(rows[rows.length - 1].mes) + "</span></div>";
+    + "<div style=\"display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:0.72rem;color:#94a3b8;margin-top:6px;\">"
+    + "<span>● <span style=\"color:#38bdf8;\">Estimado</span> (" + escapeHtml(rows[0].mes) + " → " + escapeHtml(rows[rows.length - 1].mes) + ")</span>"
+    + "<span>● <span style=\"color:#34d399;\">Real</span> · ● <span style=\"color:#fb923c;\">Hito</span></span></div>";
 }
 
 function renderProyeccion() {
