@@ -1608,7 +1608,7 @@ function renderProyeccionChart(rows, moneda) {
   const span = maxVal - minVal || 1;
 
   const w = 360;
-  const h = 195;
+  const h = 200;
   const padL = 48;
   const padR = 12;
   const padT = 14;
@@ -1637,21 +1637,17 @@ function renderProyeccionChart(rows, moneda) {
     const m = r.mes.slice(5, 7);
     if (!seenYears.has(y) && (i === 0 || m === "01")) {
       seenYears.add(y);
-      yearIndices.push({ i, year: y });
+      yearIndices.push({ i, year: "'" + y.slice(2) });
     }
   });
-  const stepYears = yearIndices.length > 7 ? 2 : 1;
-  const xTicks = yearIndices
-    .filter((_, pos) => pos % stepYears === 0 || pos === yearIndices.length - 1)
-    .map((item) => {
-      const x = toX(item.i);
-      return "<line x1=\"" + x.toFixed(1) + "\" y1=\"" + padT + "\" x2=\"" + x.toFixed(1) + "\" y2=\"" + baseY + "\" stroke=\"#1e293b\" stroke-dasharray=\"2,3\" stroke-width=\"1\" />"
-        + "<text x=\"" + x.toFixed(1) + "\" y=\"" + (h - 9) + "\" text-anchor=\"middle\" font-size=\"8.5\" fill=\"#94a3b8\">"
-        + escapeHtml(item.year) + "</text>";
-    }).join("");
+  const xTicks = yearIndices.map((item) => {
+    const x = toX(item.i);
+    return "<line x1=\"" + x.toFixed(1) + "\" y1=\"" + padT + "\" x2=\"" + x.toFixed(1) + "\" y2=\"" + baseY + "\" stroke=\"#1e293b\" stroke-dasharray=\"2,3\" stroke-width=\"1\" />"
+      + "<text x=\"" + x.toFixed(1) + "\" y=\"" + (h - 9) + "\" text-anchor=\"middle\" font-size=\"8\" fill=\"#94a3b8\">"
+      + escapeHtml(item.year) + "</text>";
+  }).join("");
 
-  const estCoords = estVals.map((v, i) => toX(i).toFixed(1) + "," + toY(v).toFixed(1));
-  const estPoly = estCoords.join(" ");
+  const estPoly = estVals.map((v, i) => toX(i).toFixed(1) + "," + toY(v).toFixed(1)).join(" ");
   const estArea = toX(0).toFixed(1) + "," + baseY + " " + estPoly + " " + toX(rows.length - 1).toFixed(1) + "," + baseY;
   const realPoly = realPoints.map((p) => toX(p.i).toFixed(1) + "," + toY(p.val).toFixed(1)).join(" ");
 
@@ -1660,15 +1656,17 @@ function renderProyeccionChart(rows, moneda) {
       if (r.hitosArs <= 0) return "";
       const x = toX(i);
       const y = toY(estVals[i]);
-      return "<circle cx=\"" + x.toFixed(1) + "\" cy=\"" + y.toFixed(1) + "\" r=\"3.2\" fill=\"#fb923c\" stroke=\"#0d1526\" stroke-width=\"1\" />";
+      return "<circle cx=\"" + x.toFixed(1) + "\" cy=\"" + y.toFixed(1) + "\" r=\"3.4\" fill=\"#fb923c\" stroke=\"#0d1526\" stroke-width=\"1\" />";
     })
     .join("");
 
   const realDots = realPoints
-    .map((p) => "<circle cx=\"" + toX(p.i).toFixed(1) + "\" cy=\"" + toY(p.val).toFixed(1) + "\" r=\"2.5\" fill=\"#34d399\" />")
+    .map((p) => "<circle cx=\"" + toX(p.i).toFixed(1) + "\" cy=\"" + toY(p.val).toFixed(1) + "\" r=\"2.6\" fill=\"#34d399\" />")
     .join("");
 
-  box.innerHTML = "<svg viewBox=\"0 0 " + w + " " + h + "\" style=\"width:100%;height:auto;background:#0d1526;border-radius:10px;display:block;\">"
+  box.innerHTML = "<div id=\"proyTooltip\" style=\"font-size:0.75rem;background:#0d1526;border:1px solid #253352;border-radius:8px;padding:6px 10px;margin-bottom:6px;min-height:30px;color:#cbd5e1;\">"
+    + "Tocá o deslizá sobre el gráfico para ver cada mes</div>"
+    + "<svg id=\"proyChartSvg\" viewBox=\"0 0 " + w + " " + h + "\" style=\"width:100%;height:auto;background:#0d1526;border-radius:10px;display:block;touch-action:none;\">"
     + yTicks
     + xTicks
     + "<polygon fill=\"rgba(56,189,248,0.14)\" points=\"" + estArea + "\" />"
@@ -1678,11 +1676,57 @@ function renderProyeccionChart(rows, moneda) {
         : "")
     + realDots
     + hitoDots
+    + "<line id=\"proyCursorLine\" x1=\"0\" y1=\"" + padT + "\" x2=\"0\" y2=\"" + baseY + "\" stroke=\"#94a3b8\" stroke-width=\"1\" stroke-dasharray=\"3,2\" style=\"display:none;\" />"
+    + "<circle id=\"proyCursorDot\" cx=\"0\" cy=\"0\" r=\"4\" fill=\"#38bdf8\" stroke=\"#f8fafc\" stroke-width=\"1.2\" style=\"display:none;\" />"
     + "</svg>"
     + "<div style=\"display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:0.72rem;color:#94a3b8;margin-top:6px;\">"
     + "<span>● <span style=\"color:#38bdf8;\">Estimado</span> (" + escapeHtml(rows[0].mes) + " → " + escapeHtml(rows[rows.length - 1].mes) + ")</span>"
     + "<span>● <span style=\"color:#34d399;\">Real</span> · ● <span style=\"color:#fb923c;\">Hito</span></span></div>";
+
+  const svg = document.getElementById("proyChartSvg");
+  const tip = document.getElementById("proyTooltip");
+  const cLine = document.getElementById("proyCursorLine");
+  const cDot = document.getElementById("proyCursorDot");
+  if (!svg || !tip || !cLine || !cDot) return;
+
+  const updateAtClientX = (clientX) => {
+    const rect = svg.getBoundingClientRect();
+    if (!rect.width) return;
+    const relX = ((clientX - rect.left) / rect.width) * w;
+    const ratio = Math.max(0, Math.min(1, (relX - padL) / usableW));
+    const idx = Math.round(ratio * (rows.length - 1));
+    const r = rows[idx];
+    const estVal = estVals[idx];
+    const cx = toX(idx);
+    const cy = toY(estVal);
+
+    cLine.setAttribute("x1", cx.toFixed(1));
+    cLine.setAttribute("x2", cx.toFixed(1));
+    cLine.style.display = "block";
+    cDot.setAttribute("cx", cx.toFixed(1));
+    cDot.setAttribute("cy", cy.toFixed(1));
+    cDot.style.display = "block";
+
+    const realText = r.capReal != null
+      ? " · Real: <strong>" + fmt(moneda === "USD" ? r.capReal / r.mepMes : r.capReal, moneda) + "</strong>"
+      : "";
+    const hitoText = r.hitosArs > 0
+      ? " · <span style=\"color:#fb923c;\">Hito: -" + fmt(r.hitosArs, "ARS") + "</span>"
+      : "";
+    const extraText = r.ahorroExtra > 0
+      ? " · <span style=\"color:#34d399;\">Extra: +" + fmt(r.ahorroExtra, "ARS") + "</span>"
+      : "";
+
+    tip.innerHTML = "<strong>" + escapeHtml(r.mes) + "</strong> · Est.: <strong>"
+      + fmt(estVal, moneda) + "</strong>" + realText + hitoText + extraText;
+  };
+
+  svg.addEventListener("pointerdown", (e) => updateAtClientX(e.clientX));
+  svg.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "mouse" || e.buttons > 0) updateAtClientX(e.clientX);
+  });
 }
+
 
 function renderProyeccion() {
   const tablaEl = document.getElementById("proyTabla");
