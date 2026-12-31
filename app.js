@@ -8,6 +8,7 @@ const OUTBOX_STORE = "outbox";
 const SESSION_KEY = "finanzas_supabase_session";
 const SNAPSHOTS_KEY = "finanzas_snapshots_diarios";
 const FIJO_PREFIX = "FIJO|";
+const CAP_INV_PREFIX = "CAPINV|";
 
 let db;
 let session = null;
@@ -232,7 +233,7 @@ async function fetchHogarId() {
 async function fetchDolar() {
   const tipo = document.getElementById("dolarTipo")?.value || "mep";
   const casa = tipo === "mep" ? "bolsa" : tipo;
-  const url = "https://dolarapi.com" + "/v1/dolares/" + casa;
+  const url = "https://" + "dolarapi.com" + "/v1/dolares/" + casa;
   const infoEl = document.getElementById("dolarInfo");
   try {
     const res = await fetch(url);
@@ -246,7 +247,7 @@ async function fetchDolar() {
 }
 
 async function fetchMarketPrices() {
-  const base = "https://data912.com";
+  const base = "https://" + "data912.com";
   const feeds = [
     { path: "/live/arg_notes", factor: 0.01 },
     { path: "/live/arg_bonds", factor: 0.01 },
@@ -743,6 +744,7 @@ function renderInversiones() {
       : "<p class=\"empty\">Sin inversiones cargadas.</p>";
   }
 }
+
 function loadSnapshotsLocal() {
   try {
     const raw = localStorage.getItem(SNAPSHOTS_KEY);
@@ -972,8 +974,13 @@ async function evaluarCarteraConGemini() {
     if (outEl) outEl.innerHTML = "<p class=\"empty\">No se pudo conectar con la función: " + escapeHtml(err.message) + "</p>";
   }
 }
+
 function isFijoRow(row) {
   return String(row?.categoria || "").startsWith(FIJO_PREFIX);
+}
+
+function isCapInvRow(row) {
+  return String(row?.categoria || "").startsWith(CAP_INV_PREFIX);
 }
 
 function parseFijoMeta(row) {
@@ -1243,7 +1250,7 @@ function renderMovimientos(storeName, listId, mesId, totalId) {
   const mesPrefix = currentMonthPrefix();
   const source = storeName === "gastos"
     ? state.gastos.filter((x) => !isFijoRow(x))
-    : state[storeName];
+    : state.ingresos.filter((x) => !isCapInvRow(x));
   const sorted = [...source].sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
 
   const rowPeriod = (x) => (
@@ -1252,7 +1259,11 @@ function renderMovimientos(storeName, listId, mesId, totalId) {
       : String(x.fecha || "").slice(0, 7)
   );
 
-  const mesRows = state[storeName].filter((x) => rowPeriod(x) === mesPrefix);
+  const allForStore = storeName === "gastos"
+    ? state.gastos
+    : state.ingresos.filter((x) => !isCapInvRow(x));
+
+  const mesRows = allForStore.filter((x) => rowPeriod(x) === mesPrefix);
   const mesSumAll = mesRows.reduce((acc, x) => acc + Number(x.monto), 0);
 
   const mesEl = document.getElementById(mesId);
@@ -1269,7 +1280,7 @@ function renderMovimientos(storeName, listId, mesId, totalId) {
   } else if (totalId) {
     const totalEl = document.getElementById(totalId);
     if (totalEl) {
-      const totalSumAll = state[storeName].reduce((acc, x) => acc + Number(x.monto), 0);
+      const totalSumAll = allForStore.reduce((acc, x) => acc + Number(x.monto), 0);
       totalEl.textContent = fmt(totalSumAll);
     }
   }
@@ -1290,17 +1301,75 @@ function renderMovimientos(storeName, listId, mesId, totalId) {
   return mesSumAll;
 }
 
+function renderIngresosResumen() {
+  const mesPrefix = currentMonthPrefix();
+  const anioPrefix = mesPrefix.slice(0, 4);
+
+  const ingresosReales = state.ingresos.filter((x) => !isCapInvRow(x));
+  const ingresosTotales = ingresosReales
+    .filter((x) => String(x.fecha || "").startsWith(mesPrefix))
+    .reduce((acc, x) => acc + Number(x.monto || 0), 0);
+
+  const gastosEfectivoMes = state.gastos
+    .filter((x) => {
+      const p = isFijoRow(x) ? parseFijoMeta(x).periodo : String(x.fecha || "").slice(0, 7);
+      return p === mesPrefix && isEfectivoGasto(x);
+    })
+    .reduce((acc, x) => acc + Number(x.monto || 0), 0);
+
+  const capRows = state.ingresos
+    .filter((x) => isCapInvRow(x))
+    .sort((a, b) => (b.fecha || "").localeCompare(a.fecha || ""));
+
+  const capMes = capRows
+    .filter((x) => String(x.fecha || "").startsWith(mesPrefix))
+    .reduce((acc, x) => acc + Number(x.monto || 0), 0);
+
+  const capAnio = capRows
+    .filter((x) => String(x.fecha || "").startsWith(anioPrefix))
+    .reduce((acc, x) => acc + Number(x.monto || 0), 0);
+
+  const capTotal = capRows.reduce((acc, x) => acc + Number(x.monto || 0), 0);
+
+  const disponible = ingresosTotales - gastosEfectivoMes - capMes;
+
+  const ingMesEl = document.getElementById("ingresoMes");
+  if (ingMesEl) ingMesEl.textContent = fmt(ingresosTotales);
+
+  const dispEl = document.getElementById("disponibleInversion");
+  if (dispEl) {
+    dispEl.textContent = (disponible >= 0 ? "" : "-") + fmt(Math.abs(disponible));
+    dispEl.className = "stat-value " + (disponible >= 0 ? "pos" : "neg");
+  }
+
+  const capMesEl = document.getElementById("capInvMes");
+  const capAnioEl = document.getElementById("capInvAnio");
+  const capTotalEl = document.getElementById("capInvTotal");
+  if (capMesEl) capMesEl.textContent = fmt(capMes);
+  if (capAnioEl) capAnioEl.textContent = fmt(capAnio);
+  if (capTotalEl) capTotalEl.textContent = fmt(capTotal);
+
+  const capListEl = document.getElementById("capInvList");
+  if (capListEl) {
+    capListEl.innerHTML = capRows.length
+      ? capRows.map((x) => (
+          "<div class=\"item\">"
+          + "<div><strong>" + escapeHtml(x.descripcion) + "</strong>"
+          + "<div class=\"item-meta\">Capital invertido · " + escapeHtml(x.fecha || "") + "</div></div>"
+          + "<div class=\"item-right\"><div><strong>" + fmt(x.monto) + "</strong></div>"
+          + "<button type=\"button\" class=\"del-btn\" data-store=\"ingresos\" data-id=\"" + escapeHtml(x.id) + "\">Eliminar</button></div>"
+          + "</div>"
+        )).join("")
+      : "<p class=\"empty\">Sin aportes de capital cargados.</p>";
+  }
+}
+
 function renderAll() {
   renderInversiones();
   renderFijos();
-  const gastoMes = renderMovimientos("gastos", "gastoList", "gastoMes", "gastoTotal");
-  const ingresoMes = renderMovimientos("ingresos", "ingresoList", "ingresoMes", null);
-  const balance = ingresoMes - gastoMes;
-  const balEl = document.getElementById("balanceMes");
-  if (balEl) {
-    balEl.textContent = (balance >= 0 ? "+" : "") + fmt(balance);
-    balEl.className = "stat-value " + (balance >= 0 ? "pos" : "neg");
-  }
+  renderMovimientos("gastos", "gastoList", "gastoMes", "gastoTotal");
+  renderMovimientos("ingresos", "ingresoList", "ingresoMes", null);
+  renderIngresosResumen();
 
   document.querySelectorAll(".del-btn[data-store]").forEach((btn) => {
     btn.addEventListener("click", () => removeRecord(btn.dataset.store, btn.dataset.id));
@@ -1371,6 +1440,19 @@ function bindEvents() {
     if (gastoFechaEl) gastoFechaEl.value = getTodayLocal();
   });
 
+  document.getElementById("capInvForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await createRecord("ingresos", {
+      descripcion: document.getElementById("capInvDesc")?.value.trim() || "",
+      categoria: CAP_INV_PREFIX + "Capital invertido",
+      monto: Number(document.getElementById("capInvMonto")?.value || 0),
+      fecha: document.getElementById("capInvFecha")?.value || getTodayLocal()
+    });
+    e.target.reset();
+    const capInvFechaEl = document.getElementById("capInvFecha");
+    if (capInvFechaEl) capInvFechaEl.value = getTodayLocal();
+  });
+
   document.getElementById("ingresoForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     await createRecord("ingresos", {
@@ -1433,9 +1515,11 @@ window.addEventListener("online", () => {
   const invFechaEl = document.getElementById("invFecha");
   const gastoFechaEl = document.getElementById("gastoFecha");
   const ingresoFechaEl = document.getElementById("ingresoFecha");
+  const capInvFechaEl = document.getElementById("capInvFecha");
   if (invFechaEl) invFechaEl.value = today;
   if (gastoFechaEl) gastoFechaEl.value = today;
   if (ingresoFechaEl) ingresoFechaEl.value = today;
+  if (capInvFechaEl) capInvFechaEl.value = today;
 
   bindEvents();
 
