@@ -121,7 +121,7 @@
       background: rgba(15, 23, 42, 0.96);
       border-top: 1px solid var(--border);
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(4, 1fr);
       padding: 8px 6px calc(env(safe-area-inset-bottom) + 8px);
       backdrop-filter: blur(10px);
     }
@@ -129,7 +129,7 @@
       background: transparent;
       border: none;
       color: var(--muted);
-      font-size: 0.82rem;
+      font-size: 0.78rem;
       font-weight: 600;
       padding: 8px 4px;
       border-radius: 10px;
@@ -372,10 +372,111 @@
     </div>
   </section>
 
+  <section id="view-proyeccion" class="view">
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h2 style="margin:0;">Resumen a 10 años</h2>
+        <select id="proyMoneda" style="width:auto;padding:4px 8px;font-size:0.78rem;">
+          <option value="ARS">ARS ($)</option>
+          <option value="USD">USD (MEP)</option>
+        </select>
+      </div>
+      <div class="grid-2">
+        <div>
+          <div class="stat-label">Capital final estimado</div>
+          <div class="stat-value pos" id="proyFinalEst">$0</div>
+        </div>
+        <div>
+          <div class="stat-label">Capital final real (inflación)</div>
+          <div class="stat-value" id="proyFinalReal">$0</div>
+        </div>
+        <div>
+          <div class="stat-label">Desvío mes actual</div>
+          <div class="stat-value" id="proyDesvioActual">$0</div>
+        </div>
+        <div>
+          <div class="stat-label">Total hitos en ARS</div>
+          <div class="stat-value neg" id="proyTotalHitos">$0</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 8px;">Curva estimada vs. real</h2>
+      <div id="proyChart"></div>
+    </div>
+
+    <div class="card">
+      <h2>Parámetros base</h2>
+      <form id="proyBaseForm">
+        <div class="grid-2">
+          <div>
+            <label class="stat-label" for="proyInicio">Mes de inicio</label>
+            <input id="proyInicio" type="month" required />
+          </div>
+          <div>
+            <label class="stat-label" for="proyCapInicial">Capital inicial (ARS)</label>
+            <input id="proyCapInicial" type="number" step="0.01" min="0" required />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label class="stat-label" for="proyTasaMensual">Tasa mensual est. (%)</label>
+            <input id="proyTasaMensual" type="number" step="0.01" required />
+          </div>
+          <div>
+            <label class="stat-label" for="proyInflacionMensual">Inflación mensual (%)</label>
+            <input id="proyInflacionMensual" type="number" step="0.01" min="0" required />
+          </div>
+        </div>
+        <button type="submit">Guardar parámetros</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h2>Tramos de ahorro mensual</h2>
+      <form id="proyTramoForm">
+        <div class="grid-2">
+          <input id="proyTramoDesde" type="month" required />
+          <input id="proyTramoHasta" type="month" required />
+        </div>
+        <input id="proyTramoMonto" type="number" step="0.01" min="0" placeholder="Ahorro mensual en ARS (ej. 1800000)" required />
+        <button type="submit">Agregar tramo</button>
+      </form>
+      <div id="proyTramosList" style="margin-top:10px;"></div>
+    </div>
+
+    <div class="card">
+      <h2>Aportes extra e hitos (ARS)</h2>
+      <form id="proyEventoForm">
+        <input id="proyEventoDesc" placeholder="Detalle (ej. Aguinaldo, Auto, Inmueble)" required />
+        <div class="grid-2">
+          <select id="proyEventoTipo">
+            <option value="hito">Hito / retiro (- ARS)</option>
+            <option value="extra">Ahorro extra (+ ARS)</option>
+          </select>
+          <input id="proyEventoMes" type="month" required />
+        </div>
+        <input id="proyEventoMonto" type="number" step="0.01" min="0.01" placeholder="Monto en ARS" required />
+        <button type="submit">Agregar evento</button>
+      </form>
+      <div id="proyEventosList" style="margin-top:10px;"></div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <h2 style="margin:0;">Tabla 10 años (120 meses)</h2>
+        <button type="button" class="btn-small" id="proyDetalleBtn">Ver detalle</button>
+      </div>
+      <div id="proyTabla" style="overflow-x:auto;"></div>
+    </div>
+  </section>
+
   <nav>
     <button type="button" class="tab-btn active" data-tab="inversiones">Inversiones</button>
     <button type="button" class="tab-btn" data-tab="gastos">Gastos</button>
     <button type="button" class="tab-btn" data-tab="ingresos">Ingresos</button>
+    <button type="button" class="tab-btn" data-tab="proyeccion">Proyección</button>
   </nav>
 
   <script src="./app.js"></script>
