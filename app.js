@@ -227,28 +227,46 @@ async function fetchDolar() {
 async function fetchMarketPrices() {
   const base = "https://data912.com";
   const feeds = [
+    { path: "/live/arg_notes", factor: 0.01 },
+    { path: "/live/arg_bonds", factor: 0.01 },
     { path: "/live/arg_cedears", factor: 1 },
     { path: "/live/arg_stocks", factor: 1 },
-    { path: "/live/arg_bonds", factor: 0.01 },
-    { path: "/live/arg_notes", factor: 0.01 },
     { path: "/live/arg_corp", factor: 0.01 }
   ];
   const next = {};
-  await Promise.allSettled(
-    feeds.map(async (f) => {
+  const meta = {};
+
+  for (const f of feeds) {
+    try {
       const res = await fetch(base + f.path);
       const rows = await res.json();
-      if (!Array.isArray(rows)) return;
+      if (!Array.isArray(rows)) continue;
+
       rows.forEach((r) => {
         const key = String(r.symbol || r.ticker || "").trim().toUpperCase();
-        const px = Number(r.c ?? r.px_bid ?? r.px_ask ?? r.price ?? 0);
-        if (key && px > 0) next[key] = px * f.factor;
+        if (!key || next[key] != null) return;
+
+        const c = Number(r.c || 0);
+        const bid = Number(r.px_bid || 0);
+        const ask = Number(r.px_ask || 0);
+        const mid = bid > 0 && ask > 0 ? (bid + ask) / 2 : 0;
+        const rawPx = c > 0 ? c : (mid > 0 ? mid : (bid > 0 ? bid : ask));
+
+        if (rawPx > 0) {
+          next[key] = rawPx * f.factor;
+          meta[key] = { feed: f.path, raw: r };
+        }
       });
-    })
-  );
+    } catch {
+      continue;
+    }
+  }
+
   marketPrices = next;
+  window.marketMeta = meta;
   renderInversiones();
 }
+
 
 function getLiveValue(row) {
   const qty = Number(row.valor_actual || 0);
