@@ -376,6 +376,9 @@ async function flushOutbox() {
         ...job.payload,
         hogar_id: job.payload.hogar_id || session.hogar_id
       });
+      if (job.table === "ingresos" && Number(payload.monto) <= 0) {
+        payload.monto = 0.01;
+      }
       const res = await fetch(SUPABASE_URL + "/rest/v1/" + job.table + "?on_conflict=id", {
         method: "POST",
         headers: authHeaders({
@@ -385,8 +388,9 @@ async function flushOutbox() {
         body: JSON.stringify(payload)
       });
       if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
         if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
-          throw new Error("HTTP " + res.status + " en " + job.table + ": revisá RLS o hogar_id");
+          throw new Error("HTTP " + res.status + " en " + job.table + (errBody ? ": " + errBody : ""));
         }
         return;
       }
@@ -400,8 +404,9 @@ async function flushOutbox() {
         }
       );
       if (!res.ok) {
+        const errBody = await res.text().catch(() => "");
         if (res.status >= 400 && res.status < 500 && res.status !== 401 && res.status !== 429) {
-          throw new Error("HTTP " + res.status + " al borrar en " + job.table);
+          throw new Error("HTTP " + res.status + " al borrar en " + job.table + (errBody ? ": " + errBody : ""));
         }
         return;
       }
@@ -1483,7 +1488,7 @@ async function saveProyConfig(cfg) {
     hogar_id: session?.hogar_id || null,
     descripcion: JSON.stringify(cfg),
     categoria: PROY_PREFIX + "CONFIG",
-    monto: 0,
+    monto: 0.01,
     fecha: getTodayLocal()
   });
   await idbPut("ingresos", payload);
@@ -1495,7 +1500,6 @@ async function saveProyConfig(cfg) {
     updateAuthUI("Proyección guardada en cola offline");
   }
 }
-
 function buildProyeccionRows(cfg) {
   const tasa = Number(cfg.tasaMensualPct || 0) / 100;
   const infl = Number(cfg.inflacionMensualPct || 0) / 100;
