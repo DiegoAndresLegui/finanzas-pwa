@@ -825,20 +825,35 @@ window.addEventListener("online", () => {
   document.getElementById("invFecha").value = today;
   document.getElementById("gastoFecha").value = today;
   document.getElementById("ingresoFecha").value = today;
-  document.getElementById("dolarTipo").addEventListener("change", fetchDolar);
+  document.getElementById("dolarTipo").addEventListener("change", async () => {
+    await fetchDolar();
+    await captureDailySnapshot();
+  });
+  const chartMonedaEl = document.getElementById("chartMoneda");
+  if (chartMonedaEl) {
+    chartMonedaEl.addEventListener("change", renderEvolucionChart);
+  }
+  const resumenFilterEl = document.getElementById("resumenTitularFilter");
+  if (resumenFilterEl) {
+    resumenFilterEl.addEventListener("change", renderEvolucionChart);
+  }
   session = loadSession();
   db = await openDB();
+  dailySnapshots = loadSnapshotsLocal();
   await reloadLocalAndRender();
-  fetchDolar();
-  fetchMarketPrices();
+  renderEvolucionChart();
+  await Promise.all([fetchDolar(), fetchMarketPrices()]);
   await updateAuthUI();
   if (session && navigator.onLine) {
     await syncNow();
+    await fetchSnapshotsRemote();
   }
+  await captureDailySnapshot();
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});
   }
 })();
+
 async function cerrarOperacion(id) {
   const row = state.inversiones.find((x) => x.id === id);
   if (!row) return;
@@ -867,5 +882,152 @@ async function cerrarOperacion(id) {
   }
 }
 
+const SNAPSHOTS_KEY = "finanzas_snapshots_diarios";
+let dailySnapshots = [];
+
+function loadSnapshotsLocal() {
+  try {
+    const raw = localStorage.getItem(SNAPSHOTS_KEY);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSnapshotsLocal(rows) {
+  dailySnapshots = rows;
+  localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(rows));
+}
+
+async function fetchSnapshotsRemote() {
+  if (!session || !navigator.onLine) {
+    dailySnapshots = loadSnapshotsLocal();
+    renderEvolucionChart();
+    return;
+  }
+  const ok = await refreshSessionIfNeeded();
+  if (!ok) return;
+  const res = await fetch(
+    SUPABASE_URL + "/rest/v1/snapshots_diarios?select=*&order=fecha.asc",
+    { headers: authHeaders() }
+  );
+  if (!res.ok) return;
+  const rows = await res.json();
+  saveSnapshotsLocal(Array.isArray(rows) ? rows : []);
+  renderEvolucionChart();
+}
+
+async function captureDailySnapshot() {
+  const activas = state.inversiones.filter((x) => !x.en_historico);
+  if (!activas.length || dolarRate <= 0) return;
+
+  const fecha = new Date().toISOString().slice(0, 10);
+  const titulares = ["Todos", ...new Set(activas.map((x) => x.titular))];
+  const local = loadSnapshotsLocal();
+  const nuevas = [];
+
+  for (const titular of titulares) {
+    const rows = titular === "Todos"
+      ? activas
+      : activas.filter((x) => x.titular === titular);
+    const capitalArs = rows.reduce((acc, x) => acc + Number(x.invertido || 0), 0);
+    const valorArs = rows.reduce((acc, x) => acc + getLiveValue(x), 0);
+    if (valorArs <= 0) continue;
+
+    const snap = {
+      hogar_id: session?.hogar_id || null,
+      fecha,
+      titular,
+      capital_ars: Number(capitalArs.toFixed(2)),
+      valor_ars: Number(valorArs.toFixed(2)),
+      valor_usd: Number((valorArs / dolarRate).toFixed(2)),
+      dolar_venta: Number(dolarRate.toFixed(4))
+    };
+    nuevas.push(snap);
+
+    const idx = local.findIndex((s) => s.fecha === fecha && s.titular === titular);
+    if (idx >= 0) {
+      local[idx] = snap;
+    } else {
+      local.push(snap);
+    }
+  }
+
+  local.sort((a, b) => a.fecha.localeCompare(b.fecha));
+  saveSnapshotsLocal(local);
+
+  if (session && session.hogar_id && navigator.onLine && nuevas.length) {
+    const ok = await refreshSessionIfNeeded();
+    if (ok) {
+      await fetch(
+        SUPABASE_URL + "/rest/v1/snapshots_diarios?on_conflict=hogar_id,fecha,titular",
+        {
+          method: "POST",
+          headers: authHeaders({
+            "Content-Type": "application/json",
+            Prefer: "resolution=merge-duplicates,return=minimal"
+          }),
+          body: JSON.stringify(nuevas)
+        }
+      );
+    }
+  }
+  renderEvolucionChart();
+}
+
+function renderEvolucionChart() {
+  const box = document.getElementById("evolucionChart");
+  if (!box) return;
+
+  const moneda = document.getElementById("chartMoneda")?.value || "ARS";
+  const titular = document.getElementById("resumenTitularFilter")?.value || "Todos";
+  const serie = dailySnapshots
+    .filter((s) => s.titular === titular)
+    .sort((a, b) => a.fecha.localeCompare(b.fecha));
+
+  if (!serie.length) {
+    box.innerHTML = "<p class=\"empty\">Sin fotos diarias para " + escapeHtml(titular) + ".</p>";
+    return;
+  }
+
+  const values = serie.map((s) => Number(moneda === "USD" ? s.valor_usd : s.valor_ars));
+  const minVal = Math.min(...values);
+  const maxVal = Math.max(...values);
+  const span = maxVal - minVal || 1;
+
+  const w = 320;
+  const h = 140;
+  const padX = 16;
+  const padY = 18;
+  const usableW = w - padX * 2;
+  const usableH = h - padY * 2;
+
+  const coords = serie.map((s, i) => {
+    const x = serie.length === 1 ? w / 2 : padX + (i / (serie.length - 1)) * usableW;
+    const y = padY + usableH - ((values[i] - minVal) / span) * usableH;
+    return { x, y, fecha: s.fecha, val: values[i] };
+  });
+
+  const polyline = coords.map((c) => c.x.toFixed(1) + "," + c.y.toFixed(1)).join(" ");
+  const dots = coords
+    .map((c) => "<circle cx=\"" + c.x.toFixed(1) + "\" cy=\"" + c.y.toFixed(1) + "\" r=\"3.5\" fill=\"#38bdf8\" />")
+    .join("");
+
+  const first = coords[0];
+  const last = coords[coords.length - 1];
+
+  box.innerHTML = "<div style=\"display:flex;justify-content:space-between;font-size:0.78rem;margin-bottom:6px;\">"
+    + "<span class=\"stat-label\">" + escapeHtml(titular) + " · " + serie.length + " día(s)</span>"
+    + "<strong>" + fmt(last.val, moneda) + "</strong></div>"
+    + "<svg viewBox=\"0 0 " + w + " " + h + "\" style=\"width:100%;height:auto;background:#0d1526;border-radius:10px;display:block;\">"
+    + (coords.length > 1
+        ? "<polyline fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"2.5\" points=\"" + polyline + "\" />"
+        : "")
+    + dots
+    + "</svg>"
+    + "<div style=\"display:flex;justify-content:space-between;font-size:0.72rem;color:#94a3b8;margin-top:4px;\">"
+    + "<span>" + escapeHtml(first.fecha) + " · " + fmt(first.val, moneda) + "</span>"
+    + "<span>" + escapeHtml(last.fecha) + "</span></div>";
+}
 
 
