@@ -1094,17 +1094,12 @@ function buildPortfolioSummaryForAI() {
     posiciones: detalle
   };
 }
-
 async function evaluarCarteraConGemini() {
   const outEl = document.getElementById("geminiResult");
-  const keyInput = document.getElementById("geminiApiKey");
-  const apiKey = (keyInput?.value || loadGeminiKey()).trim();
-
-  if (!apiKey) {
-    if (outEl) outEl.innerHTML = "<p class=\"empty\">Ingresá tu API key de Gemini para consultar.</p>";
+  if (!session || !navigator.onLine) {
+    if (outEl) outEl.innerHTML = "<p class=\"empty\">Iniciá sesión con conexión para evaluar la cartera.</p>";
     return;
   }
-  saveGeminiKey(apiKey);
 
   const resumen = buildPortfolioSummaryForAI();
   if (!resumen.cantidad_posiciones) {
@@ -1114,39 +1109,25 @@ async function evaluarCarteraConGemini() {
 
   if (outEl) outEl.innerHTML = "<p class=\"empty\">Analizando cartera con Gemini...</p>";
 
-  const prompt = "Sos un asistente educativo de finanzas personales en Argentina. "
-    + "Evaluá de forma objetiva y cautelosa esta cartera (no inventes precios ni prometas rendimientos). "
-    + "Devolvé en español claro: 1) Opinión general breve (concentración, monedas y mezcla renta fija/variable), "
-    + "2) Tres consejos financieros opcionales y concretos para revisar, aclarando riesgos o contrapartidas. "
-    + "Datos de la cartera en JSON: " + JSON.stringify(resumen);
-
   try {
-    const url = "https://generativelanguage.googleapis.com"
-      + "/v1beta/models/" + GEMINI_MODEL + ":generateContent";
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: prompt }]
-          }
-        ]
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      const msg = data?.error?.message || ("HTTP " + res.status);
-      if (outEl) outEl.innerHTML = "<p class=\"empty\">Error de Gemini: " + escapeHtml(msg) + "</p>";
+    const ok = await refreshSessionIfNeeded();
+    if (!ok) {
+      if (outEl) outEl.innerHTML = "<p class=\"empty\">Sesión vencida: volvé a ingresar.</p>";
       return;
     }
 
-    const parts = data?.candidates?.[0]?.content?.parts || [];
-    const text = parts.map((p) => p.text || "").join("\n").trim();
+    const res = await fetch(SUPABASE_URL + "/functions/v1/evaluar-cartera", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ resumen })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (outEl) outEl.innerHTML = "<p class=\"empty\">Error: " + escapeHtml(data?.error || ("HTTP " + res.status)) + "</p>";
+      return;
+    }
+
+    const text = String(data?.text || "").trim();
     if (!text) {
       if (outEl) outEl.innerHTML = "<p class=\"empty\">Gemini no devolvió texto para esta consulta.</p>";
       return;
@@ -1158,8 +1139,46 @@ async function evaluarCarteraConGemini() {
         + "</div>";
     }
   } catch (err) {
-    if (outEl) outEl.innerHTML = "<p class=\"empty\">No se pudo conectar con Gemini: " + escapeHtml(err.message) + "</p>";
+    if (outEl) outEl.innerHTML = "<p class=\"empty\">No se pudo conectar con la función: " + escapeHtml(err.message) + "</p>";
   }
 }
+
+(async function init() {
+  const today = new Date().toISOString().slice(0, 10);
+  document.getElementById("invFecha").value = today;
+  document.getElementById("gastoFecha").value = today;
+  document.getElementById("ingresoFecha").value = today;
+  document.getElementById("dolarTipo").addEventListener("change", async () => {
+    await fetchDolar();
+    await captureDailySnapshot();
+  });
+  const chartMonedaEl = document.getElementById("chartMoneda");
+  if (chartMonedaEl) {
+    chartMonedaEl.addEventListener("change", renderEvolucionChart);
+  }
+  const resumenFilterEl = document.getElementById("resumenTitularFilter");
+  if (resumenFilterEl) {
+    resumenFilterEl.addEventListener("change", renderEvolucionChart);
+  }
+  const geminiBtnEl = document.getElementById("geminiEvalBtn");
+  if (geminiBtnEl) {
+    geminiBtnEl.addEventListener("click", evaluarCarteraConGemini);
+  }
+  session = loadSession();
+  db = await openDB();
+  dailySnapshots = loadSnapshotsLocal();
+  await reloadLocalAndRender();
+  renderEvolucionChart();
+  await Promise.all([fetchDolar(), fetchMarketPrices()]);
+  await updateAuthUI();
+  if (session && navigator.onLine) {
+    await syncNow();
+    await fetchSnapshotsRemote();
+  }
+  await captureDailySnapshot();
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  }
+})();
 
 
