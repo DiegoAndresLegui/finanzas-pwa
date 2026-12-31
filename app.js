@@ -1116,7 +1116,7 @@ async function evaluarCarteraConGemini() {
       return;
     }
 
-    const res = await fetch(SUPABASE_URL + "/functions/v1/evaluar-cartera", {
+    const res = await fetch(SUPABASE_URL + "/functions/v1/swift-worker", {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({ resumen })
@@ -1142,7 +1142,6 @@ async function evaluarCarteraConGemini() {
     if (outEl) outEl.innerHTML = "<p class=\"empty\">No se pudo conectar con la función: " + escapeHtml(err.message) + "</p>";
   }
 }
-
 (async function init() {
   const today = new Date().toISOString().slice(0, 10);
   document.getElementById("invFecha").value = today;
